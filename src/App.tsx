@@ -1,29 +1,55 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CharacterMenu } from './components/CharacterMenu';
+import { SettingsMenu } from './components/SettingsMenu';
 import {
   AetherisEngineHandle,
   CharacterStatusSnapshot,
+  SettingsSnapshot,
+  UpgradeResult,
   createAetherisEngine,
 } from './game/engine';
+import { GameSettings, TalentKey } from './game/progression';
 
 const DEFAULT_SNAPSHOT: CharacterStatusSnapshot = {
+  gold: 0,
   hp: 100,
   maxHp: 100,
   stamina: 100,
   maxStamina: 100,
   shards: { ember: false, tide: false, eclipse: false },
   bossesDefeated: 0,
+  totalBossKills: 0,
   damageTaken: 0,
-  comboDamages: [20, 26, 42],
-  skillDamage: 52,
-  skillCooldown: 4.5,
+  comboDamages: [16, 21, 35],
+  skillDamage: 46,
+  skillCooldown: 4.2,
   weaponName: 'Aetheris Katana',
   weaponLevel: 1,
   weaponMaxLevel: 20,
+  weaponAtkBonus: 0,
   talents: {
     normalAttackLevel: 1,
     skillAttackLevel: 1,
     healthLevel: 1,
+  },
+  storyCompleted: false,
+};
+
+const DEFAULT_SETTINGS_SNAPSHOT: SettingsSnapshot = {
+  settings: {
+    soundEnabled: true,
+    cameraSensitivity: 1.0,
+    autoSave: true,
+  },
+  lastSavedAt: 0,
+  gold: 0,
+  totalBossKills: 0,
+  storyCompleted: false,
+  timeOfDayPhase: 'Daylight',
+  bossRespawnAt: {
+    kurogane: null,
+    mizuchi: null,
+    vaelor: null,
   },
 };
 
@@ -31,7 +57,9 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<AetherisEngineHandle | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<CharacterStatusSnapshot>(DEFAULT_SNAPSHOT);
+  const [settingsSnapshot, setSettingsSnapshot] = useState<SettingsSnapshot>(DEFAULT_SETTINGS_SNAPSHOT);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -44,15 +72,21 @@ export default function App() {
     };
   }, []);
 
-  const openCharacterMenu = useCallback(() => {
-    if (document.body.classList.contains('boss-cutscene-active')) return;
+  const canOpenOverlay = () => {
+    if (document.body.classList.contains('boss-cutscene-active')) return false;
     const dialogue = document.getElementById('rpg-dialogue-box');
-    if (dialogue?.classList.contains('visible')) return;
+    if (dialogue?.classList.contains('visible')) return false;
+    return true;
+  };
+
+  const openCharacterMenu = useCallback(() => {
+    if (!canOpenOverlay()) return;
     const engine = engineRef.current;
     if (engine) {
       setSnapshot(engine.getCharacterSnapshot());
       engine.setMenuPaused(true);
     }
+    setSettingsOpen(false);
     setMenuOpen(true);
   }, []);
 
@@ -61,15 +95,81 @@ export default function App() {
     engineRef.current?.setMenuPaused(false);
   }, []);
 
+  const openSettingsMenu = useCallback(() => {
+    if (!canOpenOverlay()) return;
+    const engine = engineRef.current;
+    if (engine) {
+      setSettingsSnapshot(engine.getSettingsSnapshot());
+      engine.setMenuPaused(true);
+    }
+    setMenuOpen(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettingsMenu = useCallback(() => {
+    setSettingsOpen(false);
+    engineRef.current?.setMenuPaused(false);
+  }, []);
+
+  const handleUpgradeTalent = useCallback((talent: TalentKey): UpgradeResult => {
+    const engine = engineRef.current;
+    if (!engine) {
+      return { ok: false, snapshot };
+    }
+    const result = engine.upgradeTalent(talent);
+    setSnapshot(result.snapshot);
+    return result;
+  }, [snapshot]);
+
+  const handleUpgradeWeapon = useCallback((): UpgradeResult => {
+    const engine = engineRef.current;
+    if (!engine) {
+      return { ok: false, snapshot };
+    }
+    const result = engine.upgradeWeapon();
+    setSnapshot(result.snapshot);
+    return result;
+  }, [snapshot]);
+
+  const handleSaveNow = useCallback((): number => {
+    const engine = engineRef.current;
+    if (!engine) return 0;
+    const savedAt = engine.saveProgressNow();
+    setSettingsSnapshot(engine.getSettingsSnapshot());
+    return savedAt;
+  }, []);
+
+  const handleUpdateSettings = useCallback((patch: Partial<GameSettings>) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setSettingsSnapshot(engine.updateSettings(patch));
+  }, []);
+
+  const handleRefreshSettings = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setSettingsSnapshot(engine.getSettingsSnapshot());
+  }, []);
+
+  const handleReturnToPlaza = useCallback(() => {
+    engineRef.current?.returnToPlaza();
+  }, []);
+
+  const handleResetProgress = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.resetAllProgress();
+    setSnapshot(engine.getCharacterSnapshot());
+    setSettingsSnapshot(engine.getSettingsSnapshot());
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.code !== 'KeyC') return;
-      if (menuOpen) {
+      if (e.repeat) return;
+      if (e.code === 'KeyC') {
         e.preventDefault();
-        closeCharacterMenu();
-      } else {
-        e.preventDefault();
-        openCharacterMenu();
+        if (menuOpen) closeCharacterMenu();
+        else openCharacterMenu();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -82,7 +182,7 @@ export default function App() {
 
       {/* Minimal Anime RPG HUD */}
       <div id="hud">
-        {/* Top-Left (Offset Right): Player Health Bar */}
+        {/* Top-Left: Player Health Bar & Gold Coins */}
         <div id="player-hp-wrap">
           <div id="player-hp-header">
             <span>HP</span>
@@ -92,6 +192,20 @@ export default function App() {
             <div id="player-hp-delay" />
             <div id="player-hp-fill" />
           </div>
+        </div>
+
+        <div id="gold-hud-row">
+          <div id="gold-hud-wrap" aria-label="Gold Coins">
+            <svg className="gold-coin-svg hud" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9.2" fill="#eab308" stroke="#fef08a" strokeWidth="1.6" />
+              <circle cx="12" cy="12" r="5.6" stroke="#a16207" strokeWidth="1.4" />
+              <path d="M12 8.4v7.2M9.8 12h4.4" stroke="#fef9c3" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+            <span id="gold-hud-value" className="tabular-nums">
+              0
+            </span>
+          </div>
+          <div id="gold-gain-feed" aria-live="polite" />
         </div>
 
         {/* Top-Center: Minimalist 3-Shard Story Tracker */}
@@ -113,7 +227,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Top-Right: Character Menu + Clean Circular Utility Buttons */}
+        {/* Top-Right: Character Menu, Settings & Utility Buttons */}
         <div id="top-right">
           <button
             id="character-menu-btn"
@@ -136,11 +250,30 @@ export default function App() {
             </svg>
             <span className="char-hud-label">Character</span>
           </button>
+          <button
+            id="settings-menu-btn"
+            type="button"
+            className="icon-circle-btn settings-hud-btn"
+            onClick={openSettingsMenu}
+            aria-label="Open Settings Menu"
+            title="Settings & Save"
+          >
+            <svg
+              className="settings-hud-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.85"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 .92-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51.92H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
           <button id="sound-toggle" className="icon-circle-btn" aria-label="Toggle Sound">
             🔊
-          </button>
-          <button id="time-toggle" className="icon-circle-btn" aria-label="Toggle Daytime or Sunset">
-            ☀️
           </button>
         </div>
 
@@ -167,8 +300,8 @@ export default function App() {
         <div id="victory-sub">KUROGANE · SHRINE WARDEN</div>
       </div>
 
-      {/* Rematch Prompt Button */}
-      <button id="rematch-btn">⚔️ Challenge Boss Again</button>
+      {/* Live 5-Minute Boss Respawn Countdown Indicator (near defeated arena) */}
+      <div id="boss-respawn-banner" aria-live="polite" />
 
       {/* Village Shrine & NPC Interactive Action Prompt */}
       <button id="interact-prompt-btn" type="button" aria-label="Interact">
@@ -193,7 +326,9 @@ export default function App() {
       <div id="rpg-dialogue-box" role="dialog" aria-live="polite" aria-label="Story dialogue">
         <div id="rpg-speaker-row">
           <span id="rpg-speaker-name">Kael</span>
-          <span id="rpg-speaker-sep" aria-hidden="true">·</span>
+          <span id="rpg-speaker-sep" aria-hidden="true">
+            ·
+          </span>
           <span id="rpg-speaker-role">Aether Wanderer</span>
         </div>
         <div id="rpg-speaker-line" />
@@ -207,49 +342,6 @@ export default function App() {
       <button id="cutscene-skip-btn" aria-label="Skip Cutscene">
         Skip ⏭
       </button>
-
-      {/* Grand Ending Card & Credits Overlay */}
-      <div id="ending-overlay">
-        <div id="ending-card">
-          <div id="ending-heading">AETHERIS RESTORED</div>
-          <div id="ending-quote">The three shards are whole once more. Light returns to the valley.</div>
-          <div id="ending-stats">
-            <div className="stat-box">
-              <div className="stat-label">Clear Time</div>
-              <div id="stat-time" className="stat-val">
-                00:00
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">Bosses Defeated</div>
-              <div id="stat-bosses" className="stat-val">
-                3 / 3
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">Damage Taken</div>
-              <div id="stat-damage" className="stat-val">
-                0
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="stat-label">Rank</div>
-              <div id="stat-rank" className="stat-val rank-s">
-                S
-              </div>
-            </div>
-          </div>
-          <div id="ending-credit">✦ A World Created by Piyush ✦</div>
-          <div id="ending-actions">
-            <button id="btn-continue-explore" className="overlay-btn">
-              Continue Exploring
-            </button>
-            <button id="btn-play-again" className="overlay-btn secondary">
-              Play Again
-            </button>
-          </div>
-        </div>
-      </div>
 
       {/* Left: Virtual Joystick */}
       <div id="joystick-zone">
@@ -282,7 +374,25 @@ export default function App() {
       </div>
 
       {/* Interactive 3D Character, Talents & Weapon Menu */}
-      <CharacterMenu open={menuOpen} snapshot={snapshot} onClose={closeCharacterMenu} />
+      <CharacterMenu
+        open={menuOpen}
+        snapshot={snapshot}
+        onUpgradeTalent={handleUpgradeTalent}
+        onUpgradeWeapon={handleUpgradeWeapon}
+        onClose={closeCharacterMenu}
+      />
+
+      {/* Settings, Save Progress & Boss Respawn Menu */}
+      <SettingsMenu
+        open={settingsOpen}
+        snapshot={settingsSnapshot}
+        onSaveNow={handleSaveNow}
+        onUpdateSettings={handleUpdateSettings}
+        onReturnToPlaza={handleReturnToPlaza}
+        onResetProgress={handleResetProgress}
+        onRefreshSnapshot={handleRefreshSettings}
+        onClose={closeSettingsMenu}
+      />
     </>
   );
 }

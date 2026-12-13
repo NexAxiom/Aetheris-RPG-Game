@@ -90,7 +90,22 @@ export const PATH_POLYLINES: [number, number][][] = [
   [[-12, 17], [4, 48], [16, 88]],
 ];
 
+export const DAY_CYCLE_DURATION_SEC = 480; // 8 real minutes for a full natural Day -> Sunset -> Night -> Dawn cycle
+
 export const ATMOSPHERE = {
+  dawn: {
+    zenith: new THREE.Color(0x28366e),
+    horizon: new THREE.Color(0xf6ad8e),
+    sunColor: new THREE.Color(0xffe1a8),
+    fogColor: new THREE.Color(0xdba49b),
+    hemiSky: new THREE.Color(0xfbc7a4),
+    hemiGround: new THREE.Color(0x3a474f),
+    dirColor: new THREE.Color(0xffc994),
+    dirIntensity: 1.24,
+    sunDir: new THREE.Vector3(0.76, 0.24, 0.6).normalize(),
+    mtnNear: new THREE.Color(0x4b4a78),
+    mtnFar: new THREE.Color(0x76648c),
+  },
   day: {
     zenith: new THREE.Color(0x165cd4),
     horizon: new THREE.Color(0x88d4ff),
@@ -112,10 +127,23 @@ export const ATMOSPHERE = {
     hemiSky: new THREE.Color(0xfba677),
     hemiGround: new THREE.Color(0x4b3048),
     dirColor: new THREE.Color(0xff9f52),
-    dirIntensity: 1.56,
+    dirIntensity: 1.48,
     sunDir: new THREE.Vector3(-0.72, 0.23, -0.65).normalize(),
     mtnNear: new THREE.Color(0x442f5e),
     mtnFar: new THREE.Color(0x6c4268),
+  },
+  night: {
+    zenith: new THREE.Color(0x070d20),
+    horizon: new THREE.Color(0x1b2e56),
+    sunColor: new THREE.Color(0xdbeafe),
+    fogColor: new THREE.Color(0x152546),
+    hemiSky: new THREE.Color(0x5b7db8),
+    hemiGround: new THREE.Color(0x18263b),
+    dirColor: new THREE.Color(0xc4dcff),
+    dirIntensity: 0.96,
+    sunDir: new THREE.Vector3(-0.36, 0.68, -0.64).normalize(),
+    mtnNear: new THREE.Color(0x182848),
+    mtnFar: new THREE.Color(0x243b63),
   },
   eclipse: {
     zenith: new THREE.Color(0x110524),

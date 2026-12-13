@@ -18,6 +18,7 @@ import {
   valueNoise2D,
 } from './constants';
 import { buildInstancedFoliage } from './foliage';
+import { BossArenaEngagement, buildBossArenas } from './bossArenas';
 import { buildValleyLandmarks } from './landmarks';
 import { VillageHandles, buildSolaceHavenVillage } from './village';
 
@@ -54,7 +55,9 @@ export interface WorldHandles {
   mountainMatFar: THREE.MeshLambertMaterial;
   village: VillageHandles;
   updateLandmarks: (dt: number, elapsed: number) => void;
+  updateBossArenas: (dt: number, elapsed: number, engaged: BossArenaEngagement) => void;
   spawnSkyBeam: (fromX: number, fromY: number, fromZ: number, colorHex: number) => void;
+  clearSkyBeams: () => void;
 }
 
 export function createWaterShaderMat(
@@ -691,372 +694,27 @@ export function buildWorld(
   }
 
   // =========================================================================
-  // 7. BOSS 1 ARENA — SHRINE MOUNTAIN PLATEAU
+  // 7–9. UPGRADED 3D BOSS FIGHT ARENAS (SHRINE, SUNKEN TIDE & ECLIPSE SANCTUM)
   // =========================================================================
-  let shrineRuneRing: THREE.Group;
-  let sakuraPetals: THREE.Points;
-  {
-    const ay = SHRINE_ARENA.plateauY;
-    const stoneFloorMat = toonMat(0x7c8594);
-    const darkShrineMat = toonMat(0x525b69);
-    const shrineRedMat = toonMat(0xc83232);
-    const fireMat = new THREE.MeshBasicMaterial({ color: 0xff8c38 });
-
-    const arenaDisk = new THREE.Mesh(new THREE.CylinderGeometry(23.5, 24.4, 0.4, 36), stoneFloorMat);
-    arenaDisk.position.set(SHRINE_ARENA.x, ay - 0.15, SHRINE_ARENA.z);
-    arenaDisk.receiveShadow = true;
-    scene.add(arenaDisk);
-
-    shrineRuneRing = new THREE.Group();
-    shrineRuneRing.position.set(SHRINE_ARENA.x, ay + 0.08, SHRINE_ARENA.z);
-    const runeMat = new THREE.MeshBasicMaterial({
-      color: 0xf43f5e,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.45,
-    });
-    const rOuter = new THREE.Mesh(new THREE.RingGeometry(21.4, 22.0, 48), runeMat);
-    rOuter.rotation.x = -Math.PI / 2;
-    const rInner = new THREE.Mesh(new THREE.RingGeometry(6.8, 7.2, 32), runeMat);
-    rInner.rotation.x = -Math.PI / 2;
-    shrineRuneRing.add(rOuter, rInner);
-    scene.add(shrineRuneRing);
-
-    const torii = new THREE.Group();
-    torii.position.set(SHRINE_ARENA.x, ay, SHRINE_ARENA.z + 25.5);
-    const colGeo = new THREE.CylinderGeometry(0.36, 0.44, 6.8, 10);
-    const leftCol = new THREE.Mesh(colGeo, shrineRedMat);
-    leftCol.position.set(-3.4, 3.4, 0);
-    leftCol.castShadow = true;
-    const rightCol = leftCol.clone();
-    rightCol.position.x = 3.4;
-
-    const topBeam = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.62, 0.85), shrineRedMat);
-    topBeam.position.set(0, 6.65, 0);
-    topBeam.castShadow = true;
-    const subBeam = new THREE.Mesh(new THREE.BoxGeometry(8.0, 0.42, 0.56), shrineRedMat);
-    subBeam.position.set(0, 5.4, 0);
-    torii.add(leftCol, rightCol, topBeam, subBeam);
-    scene.add(torii);
-    addCollider(SHRINE_ARENA.x - 3.4, SHRINE_ARENA.z + 25.5, 0.7);
-    addCollider(SHRINE_ARENA.x + 3.4, SHRINE_ARENA.z + 25.5, 0.7);
-
-    const pillarCount = 12;
-    for (let i = 0; i < pillarCount; i++) {
-      const angle = (i / pillarCount) * Math.PI * 2;
-      if (Math.abs(angle - Math.PI * 0.5) < 0.42) continue;
-      const px = SHRINE_ARENA.x + Math.cos(angle) * 23.2;
-      const pz = SHRINE_ARENA.z + Math.sin(angle) * 23.2;
-      const h = i % 2 === 0 ? 4.4 : 2.6;
-      const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, h, 8), darkShrineMat);
-      pil.position.set(px, ay + h * 0.5, pz);
-      pil.castShadow = true;
-      scene.add(pil);
-      addCollider(px, pz, 0.75);
-
-      if (i % 2 === 1) {
-        const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.35, 0.45, 8), darkShrineMat);
-        bowl.position.set(px, ay + h + 0.15, pz);
-        const flame = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), fireMat);
-        flame.position.set(px, ay + h + 0.65, pz);
-        scene.add(bowl, flame);
-      }
-    }
-
-    createAnimeTree(SHRINE_ARENA.x, SHRINE_ARENA.z - 25.5, 1.9, true);
-
-    const pCount = 85;
-    const pGeo = new THREE.BufferGeometry();
-    const pPos = new Float32Array(pCount * 3);
-    for (let i = 0; i < pCount; i++) {
-      pPos[i * 3] = SHRINE_ARENA.x + (rng() - 0.5) * 44;
-      pPos[i * 3 + 1] = ay + 1 + rng() * 14;
-      pPos[i * 3 + 2] = SHRINE_ARENA.z + (rng() - 0.5) * 44;
-    }
-    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-    sakuraPetals = new THREE.Points(
-      pGeo,
-      new THREE.PointsMaterial({ color: 0xf9a8d4, size: 0.34, transparent: true, opacity: 0.88 }),
-    );
-    scene.add(sakuraPetals);
-  }
-
-  // =========================================================================
-  // 8. BOSS 2 ARENA — SUNKEN TIDE SANCTUM
-  // =========================================================================
-  let sanctumWaterMat: THREE.ShaderMaterial;
-  let waterRuneRing: THREE.Group;
-  let monsoonRain: THREE.Points;
-  {
-    const cx = WATER_ARENA.x;
-    const cz = WATER_ARENA.z;
-    const fy = WATER_ARENA.floorY;
-    const wy = WATER_ARENA.waterY;
-
-    const mossyStoneMat = toonMat(0x5b7c82);
-    const archStoneMat = toonMat(0x7c939e);
-    const hydroCrystalMat = new THREE.MeshToonMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.78,
-      gradientMap: toonGradientMap,
-    });
-    const lotusPadMat = toonMat(0x2d8a56);
-    const lotusFlowerMat = toonMat(0xf9a8d4);
-
-    const waterDiskGeo = new THREE.CircleGeometry(WATER_ARENA.radius + 3.2, 64);
-    waterDiskGeo.rotateX(-Math.PI / 2);
-    sanctumWaterMat = createWaterShaderMat(0x0284c7, 0x2de0d0, 0.54, 0.92);
-    const waterDisk = new THREE.Mesh(waterDiskGeo, sanctumWaterMat);
-    waterDisk.position.set(cx, wy, cz);
-    scene.add(waterDisk);
-
-    const floorDisk = new THREE.Mesh(new THREE.CylinderGeometry(22.5, 23.2, 0.32, 36), mossyStoneMat);
-    floorDisk.position.set(cx, fy - 0.08, cz);
-    floorDisk.receiveShadow = true;
-    scene.add(floorDisk);
-
-    waterRuneRing = new THREE.Group();
-    waterRuneRing.position.set(cx, fy + 0.11, cz);
-    const runeMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.62,
-    });
-    const rOuter = new THREE.Mesh(new THREE.RingGeometry(20.6, 21.3, 48), runeMat);
-    rOuter.rotation.x = -Math.PI / 2;
-    const rInner = new THREE.Mesh(new THREE.RingGeometry(7.0, 7.5, 36), runeMat);
-    rInner.rotation.x = -Math.PI / 2;
-    waterRuneRing.add(rOuter, rInner);
-    scene.add(waterRuneRing);
-
-    const stepMat = toonMat(0x8899a6);
-    for (let i = 1; i <= 7; i++) {
-      const t = i / 8;
-      const sx = lerp(49, 63, t) + Math.sin(i * 1.4) * 0.6;
-      const sz = lerp(38, 51, t) - Math.cos(i * 1.4) * 0.5;
-      const sy = getTerrainHeight(sx, sz);
-      const step = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.25, 7), stepMat);
-      step.position.set(sx, sy + 0.05, sz);
-      step.receiveShadow = true;
-      scene.add(step);
-    }
-
-    const entryAngle = Math.atan2(36 - cz, 47 - cx);
-    const ax = cx + Math.cos(entryAngle) * 24.5;
-    const az = cz + Math.sin(entryAngle) * 24.5;
-    const archGroup = new THREE.Group();
-    archGroup.position.set(ax, getTerrainHeight(ax, az), az);
-    archGroup.rotation.y = -entryAngle + Math.PI * 0.5;
-
-    const aColGeo = new THREE.CylinderGeometry(0.55, 0.72, 6.8, 8);
-    const aL = new THREE.Mesh(aColGeo, archStoneMat);
-    aL.position.set(-4.0, 3.4, 0);
-    aL.castShadow = true;
-    const aR = aL.clone();
-    aR.position.x = 4.0;
-    const aTop = new THREE.Mesh(new THREE.TorusGeometry(4.0, 0.52, 8, 20, Math.PI), archStoneMat);
-    aTop.position.set(0, 6.6, 0);
-    aTop.castShadow = true;
-    const archCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.9, 0), hydroCrystalMat);
-    archCrystal.position.set(0, 10.6, 0);
-    archCrystal.scale.set(0.7, 1.4, 0.7);
-    archGroup.add(aL, aR, aTop, archCrystal);
-    scene.add(archGroup);
-
-    const perimCount = 12;
-    for (let i = 0; i < perimCount; i++) {
-      const ang = (i / perimCount) * Math.PI * 2;
-      let diff = ang - entryAngle;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      if (Math.abs(diff) < 0.48) continue;
-
-      const px = cx + Math.cos(ang) * 24.2;
-      const pz = cz + Math.sin(ang) * 24.2;
-      const py = getTerrainHeight(px, pz);
-
-      if (i % 2 === 0) {
-        const crys = new THREE.Mesh(new THREE.ConeGeometry(0.85, 4.6, 6), hydroCrystalMat);
-        crys.position.set(px, py + 2.1, pz);
-        crys.rotation.z = (rng() - 0.5) * 0.25;
-        crys.castShadow = true;
-        scene.add(crys);
-        addCollider(px, pz, 0.9);
-      } else {
-        const h = 3.6 + (i % 3) * 1.1;
-        const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.65, h, 8), archStoneMat);
-        pil.position.set(px, py + h * 0.5, pz);
-        pil.castShadow = true;
-        scene.add(pil);
-        addCollider(px, pz, 0.8);
-      }
-    }
-
-    const padGeo = new THREE.CylinderGeometry(0.9, 0.9, 0.06, 12, 1, false, 0, Math.PI * 1.85);
-    const blossomGeo = new THREE.ConeGeometry(0.28, 0.32, 6);
-    for (let i = 0; i < 16; i++) {
-      const ang = rng() * Math.PI * 2;
-      const rad = 14 + rng() * 9;
-      const lx = cx + Math.cos(ang) * rad;
-      const lz = cz + Math.sin(ang) * rad;
-      const pad = new THREE.Mesh(padGeo, lotusPadMat);
-      pad.position.set(lx, wy + 0.04, lz);
-      pad.rotation.y = rng() * Math.PI * 2;
-      scene.add(pad);
-      if (i % 2 === 0) {
-        const fl = new THREE.Mesh(blossomGeo, lotusFlowerMat);
-        fl.position.set(lx, wy + 0.2, lz);
-        fl.rotation.x = Math.PI;
-        scene.add(fl);
-      }
-    }
-
-    const rCount = 180;
-    const rGeo = new THREE.BufferGeometry();
-    const rPos = new Float32Array(rCount * 3);
-    for (let i = 0; i < rCount; i++) {
-      const ang = rng() * Math.PI * 2;
-      const rad = rng() * 25;
-      rPos[i * 3] = cx + Math.cos(ang) * rad;
-      rPos[i * 3 + 1] = wy + rng() * 18;
-      rPos[i * 3 + 2] = cz + Math.sin(ang) * rad;
-    }
-    rGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
-    monsoonRain = new THREE.Points(
-      rGeo,
-      new THREE.PointsMaterial({ color: 0xbae6fd, size: 0.28, transparent: true, opacity: 0.82 }),
-    );
-    monsoonRain.visible = false;
-    scene.add(monsoonRain);
-  }
-
-  // =========================================================================
-  // 9. BOSS 3 ARENA — HOLLOW ECLIPSE SANCTUM
-  // =========================================================================
-  let eclipseRuneRing: THREE.Group;
-  let eclipseBarrierMesh: THREE.Mesh;
-  let eclipseMist: THREE.Points;
-  let goldenFireflies: THREE.Points;
-  {
-    const cx = ECLIPSE_ARENA.x;
-    const cz = ECLIPSE_ARENA.z;
-    const fy = ECLIPSE_ARENA.floorY;
-
-    const obsidianMat = toonMat(0x261d38);
-    const darkSlateMat = toonMat(0x3a2e52);
-    const violetGlowMat = new THREE.MeshBasicMaterial({ color: 0xc084fc });
-
-    const floorDisk = new THREE.Mesh(new THREE.CylinderGeometry(23.0, 23.8, 0.4, 36), darkSlateMat);
-    floorDisk.position.set(cx, fy - 0.16, cz);
-    floorDisk.receiveShadow = true;
-    scene.add(floorDisk);
-
-    eclipseRuneRing = new THREE.Group();
-    eclipseRuneRing.position.set(cx, fy + 0.08, cz);
-    const runeMat = new THREE.MeshBasicMaterial({
-      color: 0xc084fc,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.55,
-    });
-    const rOuter = new THREE.Mesh(new THREE.RingGeometry(21.0, 21.7, 48), runeMat);
-    rOuter.rotation.x = -Math.PI / 2;
-    const rInner = new THREE.Mesh(new THREE.RingGeometry(7.2, 7.6, 36), runeMat);
-    rInner.rotation.x = -Math.PI / 2;
-    eclipseRuneRing.add(rOuter, rInner);
-    scene.add(eclipseRuneRing);
-
-    const entryAngle = Math.atan2(0 - cz, 0 - cx);
-    const ax = cx + Math.cos(entryAngle) * 24.5;
-    const az = cz + Math.sin(entryAngle) * 24.5;
-    const arch = new THREE.Group();
-    arch.position.set(ax, fy, az);
-    arch.rotation.y = -entryAngle + Math.PI * 0.5;
-    const colGeo = new THREE.CylinderGeometry(0.55, 0.72, 7.5, 6);
-    const cL = new THREE.Mesh(colGeo, obsidianMat);
-    cL.position.set(-4.2, 3.75, 0);
-    cL.castShadow = true;
-    const cR = cL.clone();
-    cR.position.x = 4.2;
-    const haloTop = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.22, 8, 24), violetGlowMat);
-    haloTop.position.set(0, 8.2, 0);
-    arch.add(cL, cR, haloTop);
-    scene.add(arch);
-
-    for (let i = 0; i < 12; i++) {
-      const ang = (i / 12) * Math.PI * 2;
-      let diff = ang - entryAngle;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      if (Math.abs(diff) < 0.45) continue;
-
-      const px = cx + Math.cos(ang) * 23.8;
-      const pz = cz + Math.sin(ang) * 23.8;
-      const h = 4.2 + (i % 3) * 1.4;
-      const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.65, h, 6), obsidianMat);
-      pil.position.set(px, fy + h * 0.5 + 0.6, pz);
-      pil.castShadow = true;
-      scene.add(pil);
-      const cap = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), violetGlowMat);
-      cap.position.set(px, fy + h + 1.4, pz);
-      scene.add(cap);
-      addCollider(px, pz, 0.85);
-    }
-
-    const barrierGeo = new THREE.CylinderGeometry(
-      ECLIPSE_ARENA.radius + 0.4,
-      ECLIPSE_ARENA.radius + 0.4,
-      18.0,
-      42,
-      1,
-      true,
-    );
-    const barrierMat = new THREE.MeshBasicMaterial({
-      color: 0xa855f7,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.24,
-      depthWrite: false,
-    });
-    eclipseBarrierMesh = new THREE.Mesh(barrierGeo, barrierMat);
-    eclipseBarrierMesh.position.set(cx, fy + 8.5, cz);
-    scene.add(eclipseBarrierMesh);
-
-    const mCount = 110;
-    const mGeo = new THREE.BufferGeometry();
-    const mPos = new Float32Array(mCount * 3);
-    for (let i = 0; i < mCount; i++) {
-      const a = rng() * Math.PI * 2;
-      const r = rng() * 23;
-      mPos[i * 3] = cx + Math.cos(a) * r;
-      mPos[i * 3 + 1] = fy + 0.5 + rng() * 12;
-      mPos[i * 3 + 2] = cz + Math.sin(a) * r;
-    }
-    mGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
-    eclipseMist = new THREE.Points(
-      mGeo,
-      new THREE.PointsMaterial({ color: 0xd8b4fe, size: 0.34, transparent: true, opacity: 0.72 }),
-    );
-    scene.add(eclipseMist);
-
-    const fCount = 320;
-    const fGeo = new THREE.BufferGeometry();
-    const fPos = new Float32Array(fCount * 3);
-    for (let i = 0; i < fCount; i++) {
-      fPos[i * 3] = (rng() - 0.5) * 240;
-      fPos[i * 3 + 1] = 1.5 + rng() * 22;
-      fPos[i * 3 + 2] = (rng() - 0.5) * 240;
-    }
-    fGeo.setAttribute('position', new THREE.BufferAttribute(fPos, 3));
-    goldenFireflies = new THREE.Points(
-      fGeo,
-      new THREE.PointsMaterial({ color: 0xfef08a, size: 0.45, transparent: true, opacity: 0.92 }),
-    );
-    goldenFireflies.visible = false;
-    scene.add(goldenFireflies);
-  }
+  const bossArenas = buildBossArenas(
+    scene,
+    toonGradientMap,
+    addCollider,
+    createAnimeTree,
+    createWaterShaderMat,
+    rng,
+  );
+  const {
+    shrineRuneRing,
+    waterRuneRing,
+    eclipseRuneRing,
+    eclipseBarrierMesh,
+    sanctumWaterMat,
+    sakuraPetals,
+    monsoonRain,
+    eclipseMist,
+    goldenFireflies,
+  } = bossArenas;
 
   // =========================================================================
   // 10. TREES (EXACT ORIGINAL) & BOULDERS
@@ -1244,6 +902,21 @@ export function buildWorld(
     skyBeams.push(group);
   }
 
+  function clearSkyBeams() {
+    for (let i = 0; i < skyBeams.length; i++) {
+      const grp = skyBeams[i];
+      grp.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+      scene.remove(grp);
+    }
+    skyBeams.length = 0;
+  }
+
   return {
     colliders,
     clouds,
@@ -1271,6 +944,8 @@ export function buildWorld(
     mountainMatFar,
     village,
     updateLandmarks: landmarks.update,
+    updateBossArenas: bossArenas.update,
     spawnSkyBeam,
+    clearSkyBeams,
   };
 }

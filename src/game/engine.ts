@@ -25,6 +25,7 @@ import {
 import {
   ATMOSPHERE,
   CONFIG,
+  DAY_CYCLE_DURATION_SEC,
   ECLIPSE_ARENA,
   SHRINE_ARENA,
   WATER_ARENA,
@@ -40,6 +41,24 @@ import {
 } from './constants';
 import { AttackKind, createPlayerAnimator } from './playerAnimation';
 import { buildAnimeCharacter } from './playerModel';
+import {
+  AetherisSaveData,
+  BOSS_GOLD_REWARDS,
+  BOSS_RESPAWN_DURATION_MS,
+  GameSettings,
+  MAX_TALENT_LEVEL,
+  MAX_WEAPON_LEVEL,
+  TalentKey,
+  clearSaveData,
+  computeCombatStats,
+  createDefaultSaveData,
+  formatCountdown,
+  getTalentUpgradeCost,
+  getTimeOfDayPhaseLabel,
+  getWeaponUpgradeCost,
+  loadSaveData,
+  writeSaveData,
+} from './progression';
 import { VFXManager } from './vfx';
 import { VillageNPC } from './village';
 import { buildWorld } from './world';
@@ -59,12 +78,14 @@ function detectSoftwareWebGL(): boolean {
 }
 
 export interface CharacterStatusSnapshot {
+  gold: number;
   hp: number;
   maxHp: number;
   stamina: number;
   maxStamina: number;
   shards: { ember: boolean; tide: boolean; eclipse: boolean };
   bossesDefeated: number;
+  totalBossKills: number;
   damageTaken: number;
   comboDamages: [number, number, number];
   skillDamage: number;
@@ -72,17 +93,43 @@ export interface CharacterStatusSnapshot {
   weaponName: string;
   weaponLevel: number;
   weaponMaxLevel: number;
+  weaponAtkBonus: number;
   talents: {
     normalAttackLevel: number;
     skillAttackLevel: number;
     healthLevel: number;
   };
+  storyCompleted: boolean;
+}
+
+export interface UpgradeResult {
+  ok: boolean;
+  reason?: 'insufficient_gold' | 'max_level';
+  cost?: number;
+  snapshot: CharacterStatusSnapshot;
+}
+
+export interface SettingsSnapshot {
+  settings: GameSettings;
+  lastSavedAt: number;
+  gold: number;
+  totalBossKills: number;
+  storyCompleted: boolean;
+  timeOfDayPhase: string;
+  bossRespawnAt: Record<BossId, number | null>;
 }
 
 export interface AetherisEngineHandle {
   dispose: () => void;
   setMenuPaused: (paused: boolean) => void;
   getCharacterSnapshot: () => CharacterStatusSnapshot;
+  upgradeTalent: (talent: TalentKey) => UpgradeResult;
+  upgradeWeapon: () => UpgradeResult;
+  saveProgressNow: () => number;
+  getSettingsSnapshot: () => SettingsSnapshot;
+  updateSettings: (patch: Partial<GameSettings>) => SettingsSnapshot;
+  returnToPlaza: () => void;
+  resetAllProgress: () => void;
 }
 
 export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineHandle {
@@ -201,6 +248,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       uHorizon: { value: ATMOSPHERE.day.horizon.clone() },
       uSunColor: { value: ATMOSPHERE.day.sunColor.clone() },
       uSunDir: { value: ATMOSPHERE.day.sunDir.clone() },
+      uNightFactor: { value: 0.0 },
+      uTime: { value: 0.0 },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -215,15 +264,40 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       uniform vec3 uHorizon;
       uniform vec3 uSunColor;
       uniform vec3 uSunDir;
+      uniform float uNightFactor;
+      uniform float uTime;
       varying vec3 vWorldPos;
+
+      float hash31(vec3 p) {
+        p = fract(p * vec3(443.897, 441.423, 437.195));
+        p += dot(p, p.yzx + 19.19);
+        return fract((p.x + p.y) * p.z);
+      }
+
       void main() {
         vec3 dir = normalize(vWorldPos);
         float h = clamp(dir.y, 0.0, 1.0);
         vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
+
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        float halo = pow(sunDot, 14.0) * 0.34;
+        float halo = pow(sunDot, mix(14.0, 26.0, uNightFactor)) * mix(0.34, 0.24, uNightFactor);
         float disc = smoothstep(0.9968, 0.9985, sunDot);
-        col += uSunColor * (halo + disc * 1.1);
+        col += uSunColor * (halo + disc * mix(1.1, 0.95, uNightFactor));
+
+        // Crisp twinkling anime starfield smoothly revealed during dusk & night
+        if (uNightFactor > 0.02 && dir.y > 0.05) {
+          vec3 grid = floor(dir * 165.0);
+          float rnd = hash31(grid);
+          if (rnd > 0.992) {
+            vec3 cellCenter = normalize(grid + 0.5);
+            float dist = length(dir - cellCenter) * 165.0;
+            float star = smoothstep(0.32, 0.04, dist);
+            float twinkle = 0.65 + 0.35 * sin(uTime * (2.2 + fract(rnd * 37.0) * 3.0) + rnd * 90.0);
+            float elevFade = smoothstep(0.05, 0.26, dir.y);
+            col += vec3(0.88, 0.94, 1.0) * star * twinkle * elevFade * uNightFactor * 0.95;
+          }
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -252,6 +326,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     dead: false,
     iFrameTimer: 0,
     stamina: 100,
+    maxStamina: 100,
     isSprinting: false,
     dashTimer: 0,
     dashCooldown: 0,
@@ -270,6 +345,32 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     lastStepCycle: 0,
   };
 
+  // Load persisted save data & compute upgraded combat stats
+  const { data: initialSave, hasExistingSave } = loadSaveData();
+  const progression = {
+    gold: initialSave.gold,
+    weaponLevel: initialSave.weaponLevel,
+    talents: { ...initialSave.talents },
+    storyCompleted: initialSave.storyCompleted,
+    introSeen: initialSave.introSeen,
+    bossFirstCleared: { ...initialSave.bossFirstCleared },
+    bossDefeatCount: { ...initialSave.bossDefeatCount },
+    bossRespawnAt: { ...initialSave.bossRespawnAt },
+    lastSavedAt: initialSave.savedAt,
+    settings: { ...initialSave.settings },
+  };
+  let liveStats = computeCombatStats(progression.weaponLevel, progression.talents);
+  player.maxHp = liveStats.maxHp;
+  player.hp = clamp(initialSave.hp, 1, liveStats.maxHp);
+  player.maxStamina = liveStats.maxStamina;
+  player.stamina = liveStats.maxStamina;
+  if (hasExistingSave && initialSave.playerPos) {
+    const sx = clamp(initialSave.playerPos.x, -140, 140);
+    const sz = clamp(initialSave.playerPos.z, -140, 140);
+    player.pos.set(sx, getWalkableHeight(sx, sz), sz);
+    player.rig.group.position.copy(player.pos);
+  }
+
   const kurogane = buildKurogane(scene, toonGradientMap);
   const mizuchi = buildMizuchi(scene, toonGradientMap);
   const vaelor = buildVaelor(scene, toonGradientMap);
@@ -279,14 +380,21 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   // =========================================================================
   const storyState = {
     startTime: performance.now(),
-    damageTaken: 0,
-    shards: { ember: false, tide: false, eclipse: false },
-    sealBroken: false,
-    worldRestored: false,
-    endingMode: 'NONE' as 'NONE' | 'SLOWMO' | 'CUTSCENE' | 'CARD',
+    damageTaken: initialSave.damageTaken,
+    shards: { ...initialSave.shards },
+    sealBroken: initialSave.sealBroken,
+    worldRestored: initialSave.storyCompleted,
+    endingMode: 'NONE' as 'NONE' | 'SLOWMO' | 'CUTSCENE',
     endingTimer: 0,
     cutsceneStartCam: new THREE.Vector3(),
   };
+
+  if (storyState.sealBroken) {
+    world.eclipseBarrierMesh.visible = false;
+  }
+  if (storyState.worldRestored) {
+    world.goldenFireflies.visible = true;
+  }
 
   // Cinematic Boss Intro Cutscene Director State
   const BOSS_INTRO_META: Record<
@@ -526,12 +634,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   let activeInteractable: VillageInteractable | null = null;
   let shrineHealCooldown = 0;
 
-  let isSunset = false;
-  let atmoBlend = 0;
+  // Natural full-day cycle state (0..1: Dawn -> Daylight -> Golden Sunset -> Starlit Night)
+  let worldTimeOfDay = initialSave.worldTimeOfDay;
   let eclipseAtmoBlend = 0;
   let auroraAtmoBlend = 0;
   let sealToastTimeout: number | null = null;
   let victoryBannerTimeout: number | null = null;
+  let autoSaveTimer = 0;
+  let respawnCheckTimer = 0;
+
+  audio.setEnabled(progression.settings.soundEnabled);
 
   const showSealToast = (msg: string, duration = 2600) => {
     const el = document.getElementById('seal-toast');
@@ -540,6 +652,87 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     el.classList.add('visible');
     if (sealToastTimeout !== null) window.clearTimeout(sealToastTimeout);
     sealToastTimeout = window.setTimeout(() => el.classList.remove('visible'), duration);
+  };
+
+  const updateGoldHUD = () => {
+    const goldEl = document.getElementById('gold-hud-value');
+    if (goldEl) goldEl.textContent = progression.gold.toLocaleString();
+  };
+
+  const spawnSideGoldGainBadge = (amount: number) => {
+    const feed = document.getElementById('gold-gain-feed');
+    if (!feed) return;
+    const item = document.createElement('div');
+    item.className = 'gold-gain-chip';
+    item.innerHTML = `<svg class="gold-coin-svg hud" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9.2" fill="#eab308" stroke="#fef08a" stroke-width="1.6"/><circle cx="12" cy="12" r="5.6" stroke="#a16207" stroke-width="1.4"/><path d="M12 8.4v7.2M9.8 12h4.4" stroke="#fef9c3" stroke-width="1.4" stroke-linecap="round"/></svg><span class="tabular-nums">+${amount.toLocaleString()}</span>`;
+    feed.appendChild(item);
+    // Keep at most 3 simultaneous chips stacked cleanly
+    while (feed.children.length > 3) {
+      feed.firstElementChild?.remove();
+    }
+    window.setTimeout(() => {
+      item.remove();
+    }, 2400);
+  };
+
+  const buildSavePayload = (): AetherisSaveData => ({
+    version: 1,
+    savedAt: progression.lastSavedAt,
+    gold: progression.gold,
+    weaponLevel: progression.weaponLevel,
+    talents: { ...progression.talents },
+    hp: Math.max(1, Math.ceil(player.hp)),
+    shards: { ...storyState.shards },
+    sealBroken: storyState.sealBroken,
+    storyCompleted: progression.storyCompleted,
+    introSeen: progression.introSeen,
+    bossFirstCleared: { ...progression.bossFirstCleared },
+    bossDefeatCount: { ...progression.bossDefeatCount },
+    bossRespawnAt: { ...progression.bossRespawnAt },
+    damageTaken: Math.round(storyState.damageTaken),
+    worldTimeOfDay: Number(worldTimeOfDay.toFixed(4)),
+    playerPos: {
+      x: Number(player.pos.x.toFixed(2)),
+      y: Number(player.pos.y.toFixed(2)),
+      z: Number(player.pos.z.toFixed(2)),
+    },
+    settings: {
+      ...progression.settings,
+      soundEnabled: audio.enabled,
+    },
+  });
+
+  const persistProgress = (force = false): number => {
+    if (!force && !progression.settings.autoSave) return progression.lastSavedAt;
+    const savedAt = writeSaveData(buildSavePayload());
+    progression.lastSavedAt = savedAt;
+    return savedAt;
+  };
+
+  const refreshLiveCombatStats = (healDelta = 0) => {
+    const prevMaxHp = player.maxHp;
+    liveStats = computeCombatStats(progression.weaponLevel, progression.talents);
+    player.maxHp = liveStats.maxHp;
+    player.maxStamina = liveStats.maxStamina;
+    if (healDelta > 0) {
+      player.hp = Math.min(player.maxHp, player.hp + healDelta);
+    } else if (player.maxHp > prevMaxHp) {
+      player.hp = Math.min(player.maxHp, player.hp + (player.maxHp - prevMaxHp));
+    } else {
+      player.hp = Math.min(player.maxHp, player.hp);
+    }
+    player.stamina = Math.min(player.maxStamina, player.stamina);
+    updatePlayerHPUI();
+  };
+
+  // Reusable gold reward pipeline (used by bosses now & field monsters in future updates)
+  // Shows a sleek side coin badge (+amount) right beside the Gold HUD — zero giant center popup
+  const awardGold = (amount: number) => {
+    if (amount <= 0) return;
+    progression.gold += amount;
+    updateGoldHUD();
+    spawnSideGoldGainBadge(amount);
+    persistProgress(true);
   };
 
   const updateShardHUD = () => {
@@ -666,7 +859,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       shards: storyState.shards,
       sealBroken: storyState.sealBroken,
       worldRestored: storyState.worldRestored,
-      isSunset,
+      isSunset: worldTimeOfDay >= 0.48 && worldTimeOfDay < 0.9,
     });
     if (lines.length === 0) return;
     npcDialogue.active = true;
@@ -732,7 +925,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       if (shrineHealCooldown > 0) return;
       shrineHealCooldown = 2.0;
       player.hp = player.maxHp;
-      player.stamina = 100;
+      player.stamina = player.maxStamina;
       updatePlayerHPUI();
       audio.playHealChime();
       vfx.spawnBurst(new THREE.Vector3(player.pos.x, player.pos.y + 1.0, player.pos.z), 0x34d399, 18, 2.2);
@@ -748,6 +941,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         2.5,
       );
       showSealToast('✦ Restored at Sanctuary Shrine — Full HP & Stamina ✦', 2800);
+      persistProgress(true);
     } else if (activeInteractable.type === 'npc') {
       openNpcDialogue(activeInteractable.npc);
     }
@@ -834,6 +1028,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
 
     storyState.startTime = performance.now();
+    progression.introSeen = true;
+    persistProgress(true);
   };
 
   const tryStartBossIntro = (bossId: BossId): boolean => {
@@ -1014,7 +1210,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     kurogane.swingHitDone = false;
     kurogane.odachi.rotation.set(Math.PI * 0.44, 0, 0);
     bossIntro.played.kurogane = false;
-    document.getElementById('rematch-btn')?.classList.remove('visible');
   };
 
   const rematchMizuchi = () => {
@@ -1035,7 +1230,55 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     mizuchi.castPulse = 0;
     mizuchi.orbRadiusFactor = 1.0;
     bossIntro.played.mizuchi = false;
-    document.getElementById('rematch-btn')?.classList.remove('visible');
+  };
+
+  const rematchVaelor = () => {
+    clearVaelorHazards(scene, vaelor);
+    vaelor.dead = false;
+    vaelor.hp = vaelor.maxHp;
+    vaelor.phase = 1;
+    vaelor.pos.copy(vaelor.homePos);
+    vaelor.yaw = vaelor.homeYaw;
+    vaelor.group.position.copy(vaelor.homePos);
+    vaelor.group.rotation.y = vaelor.homeYaw;
+    vaelor.group.scale.setScalar(1);
+    vaelor.bodyGroup.position.set(0, 0, 0);
+    vaelor.bodyGroup.rotation.set(0, 0, 0);
+    vaelor.group.visible = true;
+    vaelor.state = 'IDLE';
+    vaelor.engaged = false;
+    bossIntro.played.vaelor = false;
+  };
+
+  const respawnBossById = (bossId: BossId, announce = true) => {
+    world.clearSkyBeams();
+    if (bossId === 'kurogane') {
+      rematchKurogane();
+      if (announce) showSealToast('✦ Kurogane has returned to the Crimson Shrine ✦', 3400);
+    } else if (bossId === 'mizuchi') {
+      rematchMizuchi();
+      if (announce) showSealToast('✦ Mizuchi has returned to the Water Sanctum ✦', 3400);
+    } else {
+      rematchVaelor();
+      if (announce) showSealToast('✦ Vaelor has returned to Eclipse Peak ✦', 3400);
+    }
+    progression.bossRespawnAt[bossId] = null;
+    if (announce) persistProgress(true);
+  };
+
+  const checkBossRespawns = () => {
+    const now = Date.now();
+    const list: { id: BossId; boss: BaseBoss }[] = [
+      { id: 'kurogane', boss: kurogane },
+      { id: 'mizuchi', boss: mizuchi },
+      { id: 'vaelor', boss: vaelor },
+    ];
+    for (const entry of list) {
+      const targetAt = progression.bossRespawnAt[entry.id];
+      if (entry.boss.dead && targetAt !== null && now >= targetAt) {
+        respawnBossById(entry.id, true);
+      }
+    }
   };
 
   const startBossDeathCutscene = (bossId: BossId, chainSealShatter: boolean) => {
@@ -1278,46 +1521,38 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (!bossDeath.active || !bossDeath.bossId) return;
     const bossId = bossDeath.bossId;
     const shouldChainSeal = bossDeath.pendingSealChain;
-    const beamAlreadySpawned = bossDeath.beamSpawned;
 
     bossDeath.active = false;
     bossDeath.bossId = null;
     bossDeath.pendingSealChain = false;
     cleanupBossDeathVisuals();
 
+    // Permanently remove boss defeat sky-beam light once the fight ends so it never lingers in arenas
+    world.clearSkyBeams();
+
     // Guarantee boss hidden & body pose cleanly reset even if skipped early
     if (bossId === 'kurogane') {
       kurogane.group.visible = false;
       kurogane.bodyGroup.position.set(0, 0, 0);
       kurogane.bodyGroup.rotation.set(0, 0, 0);
-      if (!beamAlreadySpawned) {
-        world.spawnSkyBeam(SHRINE_ARENA.x, SHRINE_ARENA.plateauY, SHRINE_ARENA.z, 0xf43f5e);
-      }
     } else if (bossId === 'mizuchi') {
       mizuchi.group.visible = false;
       mizuchi.bodyGroup.position.set(0, 0, 0);
       mizuchi.bodyGroup.rotation.set(0, 0, 0);
       world.monsoonRain.visible = false;
-      if (!beamAlreadySpawned) {
-        world.spawnSkyBeam(WATER_ARENA.x, WATER_ARENA.waterY, WATER_ARENA.z, 0x38bdf8);
-      }
     } else {
       vaelor.group.visible = false;
       vaelor.group.scale.setScalar(1);
       vaelor.bodyGroup.position.set(0, 0, 0);
       vaelor.bodyGroup.rotation.set(0, 0, 0);
-      if (!beamAlreadySpawned) {
-        world.spawnSkyBeam(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY, ECLIPSE_ARENA.z, 0xc084fc);
-      }
       storyState.worldRestored = true;
-      world.goldenFireflies.visible = true;
     }
 
     document.body.classList.remove('boss-cutscene-active');
     document.getElementById('cutscene-skip-btn')?.classList.remove('visible');
 
-    // Epic Vaelor Supernova bridges seamlessly into the Grand Restoration Monolith Flight!
-    if (bossId === 'vaelor') {
+    // Epic Vaelor Supernova bridges into the Grand Restoration Monolith Flight ONLY on first story clear!
+    if (bossId === 'vaelor' && !progression.storyCompleted) {
       document.getElementById('victory-banner')?.classList.remove('visible');
       camera.fov = CONFIG.BASE_FOV;
       camera.updateProjectionMatrix();
@@ -1335,14 +1570,14 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       return;
     }
 
-    // If 2nd shard just dropped, immediately launch the Monolith Light Beam -> Barrier Shatter cutscene!
-    if (shouldChainSeal) {
+    // If 2nd shard just dropped on the first playthrough, launch the Monolith Light Beam -> Barrier Shatter cutscene!
+    if (shouldChainSeal && !progression.storyCompleted) {
       document.getElementById('victory-banner')?.classList.remove('visible');
       startSealShatterCutscene();
       return;
     }
 
-    // Normal post-boss return to exploration
+    // Smooth return to open-world exploration (all repeat boss kills skip ending/barrier cutscenes)
     setGameplayUIVisible(true);
     camera.fov = CONFIG.BASE_FOV;
     camera.updateProjectionMatrix();
@@ -1355,33 +1590,30 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }, 2400);
   };
 
-  const showEndingCard = () => {
-    storyState.endingMode = 'CARD';
-    const elapsedSec = Math.max(1, Math.floor((performance.now() - storyState.startTime) / 1000));
-    const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
-    const secs = String(elapsedSec % 60).padStart(2, '0');
-    const timeEl = document.getElementById('stat-time');
-    const bossesEl = document.getElementById('stat-bosses');
-    const dmgEl = document.getElementById('stat-damage');
-    const rankEl = document.getElementById('stat-rank');
-    if (timeEl) timeEl.textContent = `${mins}:${secs}`;
-    if (bossesEl) bossesEl.textContent = '3 / 3';
-    if (dmgEl) dmgEl.textContent = `${Math.round(storyState.damageTaken)}`;
+  // Seamless endless-world transition after the first-clear Monolith restoration cutscene (no game-over popup!)
+  const finishFirstStoryCompletion = () => {
+    storyState.endingMode = 'NONE';
+    storyState.worldRestored = true;
+    progression.storyCompleted = true;
+    progression.introSeen = true;
+    world.clearSkyBeams();
 
-    if (rankEl) {
-      if (elapsedSec < 360 && storyState.damageTaken < 140) {
-        rankEl.textContent = 'S';
-        rankEl.className = 'stat-val rank-s';
-      } else if (elapsedSec < 600 && storyState.damageTaken < 280) {
-        rankEl.textContent = 'A';
-        rankEl.className = 'stat-val rank-a';
-      } else {
-        rankEl.textContent = 'B';
-        rankEl.className = 'stat-val rank-b';
-      }
-    }
+    // Schedule clean 5-minute respawn timers for all defeated bosses after the grand finale
+    const respawnTime = Date.now() + BOSS_RESPAWN_DURATION_MS;
+    if (kurogane.dead) progression.bossRespawnAt.kurogane = respawnTime;
+    if (mizuchi.dead) progression.bossRespawnAt.mizuchi = respawnTime;
+    if (vaelor.dead) progression.bossRespawnAt.vaelor = respawnTime;
 
-    document.getElementById('ending-overlay')?.classList.add('visible');
+    setGameplayUIVisible(true);
+    camera.fov = CONFIG.BASE_FOV;
+    camera.updateProjectionMatrix();
+    camState.yaw = 0;
+    camState.pitch = 0.26;
+    camState.currentDist = camState.distance;
+    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    audio.setMusicTrack('explore');
+    persistProgress(true);
+    showSealToast('✦ Aetheris Restored — Guardians return in 5:00 ✦', 4400);
   };
 
   const damageBoss = (bossObj: BaseBoss | null, amount: number, isCrit = false) => {
@@ -1449,6 +1681,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
       hideBossHUD();
 
+      // Award balanced Gold Coins (+ First-Clear Bonus on first victory) & schedule 5-minute respawn
+      const rewardCfg = BOSS_GOLD_REWARDS[bossObj.id];
+      const isFirstClear = !progression.bossFirstCleared[bossObj.id];
+      const goldEarned = rewardCfg.base + (isFirstClear ? rewardCfg.firstClearBonus : 0);
+      progression.bossFirstCleared[bossObj.id] = true;
+      progression.bossDefeatCount[bossObj.id] += 1;
+      progression.bossRespawnAt[bossObj.id] = Date.now() + BOSS_RESPAWN_DURATION_MS;
+      awardGold(goldEarned);
+
       if (bossObj.id === 'kurogane' && !storyState.shards.ember) {
         storyState.shards.ember = true;
       } else if (bossObj.id === 'mizuchi' && !storyState.shards.tide) {
@@ -1459,12 +1700,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       updateShardHUD();
 
       let shouldChainSeal = false;
-      if (!storyState.sealBroken && storyState.shards.ember && storyState.shards.tide) {
+      if (
+        !progression.storyCompleted &&
+        !storyState.sealBroken &&
+        storyState.shards.ember &&
+        storyState.shards.tide
+      ) {
         storyState.sealBroken = true;
         shouldChainSeal = true;
       }
 
-      // Launch bespoke cinematic boss death cutscene (chains into Seal Shatter or Grand Restoration!)
+      persistProgress(true);
+
+      // Launch bespoke cinematic boss death cutscene (chains into Seal Shatter or first-clear Restoration!)
       startBossDeathCutscene(bossObj.id, shouldChainSeal);
     }
   };
@@ -1499,7 +1747,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   const respawnPlayer = () => {
     player.dead = false;
     player.hp = player.maxHp;
-    player.stamina = 100;
+    player.stamina = player.maxStamina;
     player.pos.set(0, getWalkableHeight(0, 6.5), 6.5);
     player.vel.set(0, 0, 0);
     player.yaw = Math.PI;
@@ -1510,28 +1758,25 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (kurogane.engaged) resetKurogane(kurogane, ctx);
     if (mizuchi.engaged) resetMizuchi(mizuchi, ctx);
     if (vaelor.engaged) resetVaelor(vaelor, ctx);
-  };
-
-  const continueExploringRestoredWorld = () => {
-    storyState.endingMode = 'NONE';
-    document.getElementById('ending-overlay')?.classList.remove('visible');
-    const hud = document.getElementById('hud');
-    const joy = document.getElementById('joystick-zone');
-    const cluster = document.getElementById('combat-cluster');
-    if (hud) hud.style.opacity = '1';
-    if (joy) joy.style.display = 'flex';
-    if (cluster) cluster.style.display = 'block';
-    audio.setMusicTrack('explore');
+    persistProgress(true);
   };
 
   const resetFullGameRun = () => {
-    document.getElementById('ending-overlay')?.classList.remove('visible');
-    const hud = document.getElementById('hud');
-    const joy = document.getElementById('joystick-zone');
-    const cluster = document.getElementById('combat-cluster');
-    if (hud) hud.style.opacity = '1';
-    if (joy) joy.style.display = 'flex';
-    if (cluster) cluster.style.display = 'block';
+    clearSaveData();
+    const defaults = createDefaultSaveData();
+    progression.gold = defaults.gold;
+    progression.weaponLevel = defaults.weaponLevel;
+    progression.talents = { ...defaults.talents };
+    progression.storyCompleted = false;
+    progression.introSeen = false;
+    progression.bossFirstCleared = { kurogane: false, mizuchi: false, vaelor: false };
+    progression.bossDefeatCount = { kurogane: 0, mizuchi: 0, vaelor: 0 };
+    progression.bossRespawnAt = { kurogane: null, mizuchi: null, vaelor: null };
+    progression.lastSavedAt = 0;
+    refreshLiveCombatStats();
+    updateGoldHUD();
+
+    setGameplayUIVisible(true);
 
     storyState.startTime = performance.now();
     storyState.damageTaken = 0;
@@ -1551,31 +1796,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     bossDeath.pendingSealChain = false;
     document.getElementById('victory-banner')?.classList.remove('visible');
     document.getElementById('interact-prompt-btn')?.classList.remove('visible');
+    document.getElementById('boss-respawn-banner')?.classList.remove('visible');
 
-    world.skyBeams.forEach((b) => scene.remove(b));
-    world.skyBeams.length = 0;
+    world.clearSkyBeams();
     world.eclipseBarrierMesh.visible = true;
     world.goldenFireflies.visible = false;
+    worldTimeOfDay = 0.18;
 
     rematchKurogane();
     rematchMizuchi();
-    clearVaelorHazards(scene, vaelor);
-    vaelor.dead = false;
-    vaelor.hp = vaelor.maxHp;
-    vaelor.phase = 1;
-    vaelor.pos.copy(vaelor.homePos);
-    vaelor.yaw = vaelor.homeYaw;
-    vaelor.group.position.copy(vaelor.homePos);
-    vaelor.group.rotation.y = vaelor.homeYaw;
-    vaelor.group.scale.setScalar(1);
-    vaelor.bodyGroup.position.set(0, 0, 0);
-    vaelor.bodyGroup.rotation.set(0, 0, 0);
-    vaelor.group.visible = true;
-    vaelor.state = 'IDLE';
-    vaelor.engaged = false;
-    bossIntro.played.kurogane = false;
-    bossIntro.played.mizuchi = false;
-    bossIntro.played.vaelor = false;
+    rematchVaelor();
 
     respawnPlayer();
     audio.setMusicTrack('explore');
@@ -1606,7 +1836,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const performPlayerSkill = () => {
     if (player.dead || player.skillCooldown > 0) return;
-    player.skillCooldown = CONFIG.SKILL_COOLDOWN;
+    player.skillCooldown = liveStats.skillCooldown;
     player.attackKind = 'skill';
     player.attackDuration = 0.48;
     player.attackTimer = 0.48;
@@ -1727,8 +1957,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           const dy = t.clientY - input.camLastY;
           input.camLastX = t.clientX;
           input.camLastY = t.clientY;
-          camState.yaw -= dx * 0.0068;
-          camState.pitch = clamp(camState.pitch + dy * 0.0058, -0.55, 1.25);
+          const sens = progression.settings.cameraSensitivity;
+          camState.yaw -= dx * 0.0068 * sens;
+          camState.pitch = clamp(camState.pitch + dy * 0.0058 * sens, -0.55, 1.25);
         }
       }
     },
@@ -1814,8 +2045,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (Math.abs(dx) > 2 || Math.abs(dy) > 2) mouseMoved = true;
     mouseLastX = e.clientX;
     mouseLastY = e.clientY;
-    camState.yaw -= dx * 0.0055;
-    camState.pitch = clamp(camState.pitch + dy * 0.0052, -0.55, 1.25);
+    const sens = progression.settings.cameraSensitivity;
+    camState.yaw -= dx * 0.0055 * sens;
+    camState.pitch = clamp(camState.pitch + dy * 0.0052 * sens, -0.55, 1.25);
   });
 
   listen(window, 'mouseup', (ev) => {
@@ -1917,30 +2149,21 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     resetJoystick();
   });
 
-  const timeToggle = document.getElementById('time-toggle');
-  if (timeToggle) {
-    listen(timeToggle, 'click', (e) => {
-      e.stopPropagation();
-      isSunset = !isSunset;
-      timeToggle.textContent = isSunset ? '🌇' : '☀️';
-    });
-  }
-
   const soundToggle = document.getElementById('sound-toggle');
   if (soundToggle) {
+    soundToggle.textContent = audio.enabled ? '🔊' : '🔇';
     listen(soundToggle, 'click', (e) => {
       e.stopPropagation();
       unlockAudio();
-      soundToggle.textContent = audio.toggle() ? '🔊' : '🔇';
+      const enabled = audio.toggle();
+      progression.settings.soundEnabled = enabled;
+      soundToggle.textContent = enabled ? '🔊' : '🔇';
+      persistProgress(true);
     });
   }
 
   const respawnBtn = document.getElementById('respawn-btn');
   if (respawnBtn) listen(respawnBtn, 'click', respawnPlayer);
-  const continueBtn = document.getElementById('btn-continue-explore');
-  if (continueBtn) listen(continueBtn, 'click', continueExploringRestoredWorld);
-  const playAgainBtn = document.getElementById('btn-play-again');
-  if (playAgainBtn) listen(playAgainBtn, 'click', resetFullGameRun);
   const skipCutsceneBtn = document.getElementById('cutscene-skip-btn');
   if (skipCutsceneBtn) {
     listen(skipCutsceneBtn, 'click', (e) => {
@@ -1972,16 +2195,17 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     });
   }
 
-  const rematchBtn = document.getElementById('rematch-btn');
-  if (rematchBtn) {
-    listen(rematchBtn, 'click', () => {
-      if (kurogane.dead && Math.hypot(player.pos.x - SHRINE_ARENA.x, player.pos.z - SHRINE_ARENA.z) < 20) {
-        rematchKurogane();
-      } else if (mizuchi.dead && Math.hypot(player.pos.x - WATER_ARENA.x, player.pos.z - WATER_ARENA.z) < 20) {
-        rematchMizuchi();
-      }
-    });
-  }
+  // Strictly persist progress if the browser tab is hidden or closed
+  listen(window, 'beforeunload', () => {
+    persistProgress(true);
+  });
+  listen(document, 'visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      persistProgress(true);
+    }
+  });
+
+  const bossRespawnBannerEl = document.getElementById('boss-respawn-banner');
 
   const viewportSyncTimers: number[] = [];
   const scheduleViewportSync = () => {
@@ -2629,7 +2853,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           bossDeath.dissolved = true;
           kurogane.group.visible = false;
           spawnDeathDissolveShards('kurogane');
-          if (!bossDeath.beamSpawned) {
+          if (!bossDeath.beamSpawned && !progression.storyCompleted) {
             bossDeath.beamSpawned = true;
             world.spawnSkyBeam(SHRINE_ARENA.x, SHRINE_ARENA.plateauY, SHRINE_ARENA.z, 0xf43f5e);
           }
@@ -2705,7 +2929,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           bossDeath.dissolved = true;
           mizuchi.group.visible = false;
           spawnDeathDissolveShards('mizuchi');
-          if (!bossDeath.beamSpawned) {
+          if (!bossDeath.beamSpawned && !progression.storyCompleted) {
             bossDeath.beamSpawned = true;
             world.spawnSkyBeam(WATER_ARENA.x, WATER_ARENA.waterY, WATER_ARENA.z, 0x38bdf8);
           }
@@ -2829,13 +3053,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           vaelor.group.visible = false;
           vaelor.group.scale.setScalar(1);
           spawnDeathDissolveShards('vaelor');
-          if (!bossDeath.beamSpawned) {
+          if (!bossDeath.beamSpawned && !progression.storyCompleted) {
             bossDeath.beamSpawned = true;
             world.spawnSkyBeam(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY, ECLIPSE_ARENA.z, 0xc084fc);
           }
-          // Begin cleansing the Eclipse sky into Golden Aurora immediately!
+          // Begin cleansing the Eclipse sky into Golden Aurora on first story clear!
           storyState.worldRestored = true;
-          world.goldenFireflies.visible = true;
 
           audio.playSupernovaExplosion();
           audio.playVictoryFanfare();
@@ -3473,7 +3696,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
     if (player.skillCooldown > 0) {
       player.skillCooldown = Math.max(0, player.skillCooldown - dt);
-      if (skillCdEl) skillCdEl.style.transform = `scaleY(${player.skillCooldown / CONFIG.SKILL_COOLDOWN})`;
+      const maxCd = Math.max(0.5, liveStats.skillCooldown);
+      if (skillCdEl) skillCdEl.style.transform = `scaleY(${clamp(player.skillCooldown / maxCd, 0, 1)})`;
       if (skillCdTextEl) {
         skillCdTextEl.textContent = player.skillCooldown > 0.05 ? String(Math.ceil(player.skillCooldown)) : '';
       }
@@ -3561,7 +3785,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         const range = player.comboStep === 3 ? 4.6 : 3.9;
         if (Math.hypot(active.pos.x - player.pos.x, active.pos.z - player.pos.z) < range) {
           player.attackHitDone = true;
-          const dmg = player.comboStep === 3 ? 34 : player.comboStep === 2 ? 20 : 16;
+          const dmg =
+            player.comboStep === 3
+              ? liveStats.comboDamages[2]
+              : player.comboStep === 2
+                ? liveStats.comboDamages[1]
+                : liveStats.comboDamages[0];
           damageBoss(active, dmg, player.comboStep === 3);
         }
       }
@@ -3620,12 +3849,14 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       player.stamina = Math.max(0, player.stamina - 22 * dt);
     } else {
       player.isSprinting = false;
-      player.stamina = Math.min(100, player.stamina + 20 * dt);
+      player.stamina = Math.min(player.maxStamina, player.stamina + 20 * dt);
     }
 
-    if (player.stamina < 99.5) {
+    if (player.stamina < player.maxStamina - 0.5) {
       staminaContainerEl?.classList.add('visible');
-      if (staminaFillEl) staminaFillEl.style.width = `${player.stamina}%`;
+      if (staminaFillEl) {
+        staminaFillEl.style.width = `${clamp((player.stamina / player.maxStamina) * 100, 0, 100)}%`;
+      }
     } else {
       staminaContainerEl?.classList.remove('visible');
     }
@@ -3695,16 +3926,38 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
     }
 
-    // Rematch button visibility when standing near defeated Kurogane or Mizuchi arena
-    if (rematchBtn) {
+    // Live 5-minute arena respawn countdown when standing near a defeated boss's arena
+    if (bossRespawnBannerEl) {
       const nearDeadKuro =
         kurogane.dead &&
-        Math.hypot(player.pos.x - SHRINE_ARENA.x, player.pos.z - SHRINE_ARENA.z) < 18 &&
-        player.pos.y > 9.5;
+        Math.hypot(player.pos.x - SHRINE_ARENA.x, player.pos.z - SHRINE_ARENA.z) < 20 &&
+        player.pos.y > 9.0;
       const nearDeadMizu =
         mizuchi.dead &&
-        Math.hypot(player.pos.x - WATER_ARENA.x, player.pos.z - WATER_ARENA.z) < 18;
-      rematchBtn.classList.toggle('visible', (nearDeadKuro || nearDeadMizu) && storyState.endingMode === 'NONE');
+        Math.hypot(player.pos.x - WATER_ARENA.x, player.pos.z - WATER_ARENA.z) < 20;
+      const nearDeadVaelor =
+        vaelor.dead &&
+        Math.hypot(player.pos.x - ECLIPSE_ARENA.x, player.pos.z - ECLIPSE_ARENA.z) < 24;
+
+      let respawnText = '';
+      if (storyState.endingMode === 'NONE') {
+        const now = Date.now();
+        if (nearDeadKuro && progression.bossRespawnAt.kurogane) {
+          respawnText = `Kurogane respawns in ${formatCountdown(progression.bossRespawnAt.kurogane - now)}`;
+        } else if (nearDeadMizu && progression.bossRespawnAt.mizuchi) {
+          respawnText = `Mizuchi respawns in ${formatCountdown(progression.bossRespawnAt.mizuchi - now)}`;
+        } else if (nearDeadVaelor && progression.bossRespawnAt.vaelor) {
+          respawnText = `Vaelor respawns in ${formatCountdown(progression.bossRespawnAt.vaelor - now)}`;
+        }
+      }
+      if (respawnText) {
+        if (bossRespawnBannerEl.textContent !== respawnText) {
+          bossRespawnBannerEl.textContent = respawnText;
+        }
+        bossRespawnBannerEl.classList.add('visible');
+      } else {
+        bossRespawnBannerEl.classList.remove('visible');
+      }
     }
 
     const groundY = getWalkableHeight(player.pos.x, player.pos.z);
@@ -3847,8 +4100,67 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camera.lookAt(camState.target.x, camState.target.y + lookUpOffset, camState.target.z);
   }
 
+  const arenaEngagementState = { kurogane: false, mizuchi: false, vaelor: false };
+
   function updateAtmosphereAndWorld(dt: number, elapsed: number) {
-    const targetSunset = isSunset ? 1 : 0;
+    // Advance natural Day -> Golden Sunset -> Starlit Night -> Dawn cycle
+    worldTimeOfDay = (worldTimeOfDay + dt / DAY_CYCLE_DURATION_SEC) % 1;
+
+    const smoothStep01 = (v: number) => {
+      const c = clamp(v, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+
+    // Determine exact blend between natural sky presets for worldTimeOfDay in [0, 1)
+    let fromAtmo = ATMOSPHERE.day;
+    let toAtmo = ATMOSPHERE.day;
+    let phaseBlend = 0;
+    let nightFactor = 0;
+
+    if (worldTimeOfDay < 0.08) {
+      // Dawn -> Day
+      fromAtmo = ATMOSPHERE.dawn;
+      toAtmo = ATMOSPHERE.day;
+      phaseBlend = smoothStep01(worldTimeOfDay / 0.08);
+      nightFactor = (1 - phaseBlend) * 0.25;
+    } else if (worldTimeOfDay < 0.46) {
+      // Crisp Full Daylight
+      fromAtmo = ATMOSPHERE.day;
+      toAtmo = ATMOSPHERE.day;
+      phaseBlend = 0;
+      nightFactor = 0;
+    } else if (worldTimeOfDay < 0.58) {
+      // Day -> Golden Sunset
+      fromAtmo = ATMOSPHERE.day;
+      toAtmo = ATMOSPHERE.sunset;
+      phaseBlend = smoothStep01((worldTimeOfDay - 0.46) / 0.12);
+      nightFactor = phaseBlend * 0.18;
+    } else if (worldTimeOfDay < 0.68) {
+      // Golden Sunset -> Starlit Night
+      fromAtmo = ATMOSPHERE.sunset;
+      toAtmo = ATMOSPHERE.night;
+      phaseBlend = smoothStep01((worldTimeOfDay - 0.58) / 0.1);
+      nightFactor = lerp(0.18, 1.0, phaseBlend);
+    } else if (worldTimeOfDay < 0.88) {
+      // Starlit Anime Night
+      fromAtmo = ATMOSPHERE.night;
+      toAtmo = ATMOSPHERE.night;
+      phaseBlend = 0;
+      nightFactor = 1.0;
+    } else if (worldTimeOfDay < 0.96) {
+      // Starlit Night -> Rosy Dawn
+      fromAtmo = ATMOSPHERE.night;
+      toAtmo = ATMOSPHERE.dawn;
+      phaseBlend = smoothStep01((worldTimeOfDay - 0.88) / 0.08);
+      nightFactor = lerp(1.0, 0.25, phaseBlend);
+    } else {
+      // Late Dawn -> Crisp Day
+      fromAtmo = ATMOSPHERE.dawn;
+      toAtmo = ATMOSPHERE.day;
+      phaseBlend = smoothStep01((worldTimeOfDay - 0.96) / 0.04) * 0.5;
+      nightFactor = 0.25 * (1 - phaseBlend);
+    }
+
     const vaelorIntroEclipse = bossIntro.active && bossIntro.bossId === 'vaelor' ? 0.85 : 0;
     const vaelorDeathEclipse =
       bossDeath.active && bossDeath.bossId === 'vaelor' && bossDeath.timer < 3.9 ? 1 : 0;
@@ -3857,23 +4169,27 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       vaelorIntroEclipse,
       vaelorDeathEclipse,
     );
-    const targetAurora = storyState.worldRestored ? 1 : 0;
+    // Aurora sky only appears during the first-clear Restoration cinematic (never locks out Day/Night!)
+    const targetAurora =
+      storyState.endingMode === 'CUTSCENE' ||
+      (!progression.storyCompleted && bossDeath.active && bossDeath.bossId === 'vaelor' && bossDeath.timer >= 3.9)
+        ? 1
+        : 0;
 
-    atmoBlend = lerp(atmoBlend, targetSunset, Math.min(1, dt * 2.5));
     eclipseAtmoBlend = lerp(eclipseAtmoBlend, targetEclipse, Math.min(1, dt * 1.8));
-    auroraAtmoBlend = lerp(auroraAtmoBlend, targetAurora, Math.min(1, dt * 1.2));
+    auroraAtmoBlend = lerp(auroraAtmoBlend, targetAurora, Math.min(1, dt * 1.4));
 
-    _baseZ.copy(ATMOSPHERE.day.zenith).lerp(ATMOSPHERE.sunset.zenith, atmoBlend);
-    _baseH.copy(ATMOSPHERE.day.horizon).lerp(ATMOSPHERE.sunset.horizon, atmoBlend);
-    _baseS.copy(ATMOSPHERE.day.sunColor).lerp(ATMOSPHERE.sunset.sunColor, atmoBlend);
-    _baseF.copy(ATMOSPHERE.day.fogColor).lerp(ATMOSPHERE.sunset.fogColor, atmoBlend);
-    _baseHS.copy(ATMOSPHERE.day.hemiSky).lerp(ATMOSPHERE.sunset.hemiSky, atmoBlend);
-    _baseHG.copy(ATMOSPHERE.day.hemiGround).lerp(ATMOSPHERE.sunset.hemiGround, atmoBlend);
-    _baseDC.copy(ATMOSPHERE.day.dirColor).lerp(ATMOSPHERE.sunset.dirColor, atmoBlend);
-    _baseSD.copy(ATMOSPHERE.day.sunDir).lerp(ATMOSPHERE.sunset.sunDir, atmoBlend);
-    _baseMN.copy(ATMOSPHERE.day.mtnNear).lerp(ATMOSPHERE.sunset.mtnNear, atmoBlend);
-    _baseMF.copy(ATMOSPHERE.day.mtnFar).lerp(ATMOSPHERE.sunset.mtnFar, atmoBlend);
-    let dirInt = lerp(ATMOSPHERE.day.dirIntensity, ATMOSPHERE.sunset.dirIntensity, atmoBlend);
+    _baseZ.copy(fromAtmo.zenith).lerp(toAtmo.zenith, phaseBlend);
+    _baseH.copy(fromAtmo.horizon).lerp(toAtmo.horizon, phaseBlend);
+    _baseS.copy(fromAtmo.sunColor).lerp(toAtmo.sunColor, phaseBlend);
+    _baseF.copy(fromAtmo.fogColor).lerp(toAtmo.fogColor, phaseBlend);
+    _baseHS.copy(fromAtmo.hemiSky).lerp(toAtmo.hemiSky, phaseBlend);
+    _baseHG.copy(fromAtmo.hemiGround).lerp(toAtmo.hemiGround, phaseBlend);
+    _baseDC.copy(fromAtmo.dirColor).lerp(toAtmo.dirColor, phaseBlend);
+    _baseSD.copy(fromAtmo.sunDir).lerp(toAtmo.sunDir, phaseBlend);
+    _baseMN.copy(fromAtmo.mtnNear).lerp(toAtmo.mtnNear, phaseBlend);
+    _baseMF.copy(fromAtmo.mtnFar).lerp(toAtmo.mtnFar, phaseBlend);
+    let dirInt = lerp(fromAtmo.dirIntensity, toAtmo.dirIntensity, phaseBlend);
 
     if (eclipseAtmoBlend > 0.005) {
       _baseZ.lerp(ATMOSPHERE.eclipse.zenith, eclipseAtmoBlend);
@@ -3901,10 +4217,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       dirInt = lerp(dirInt, ATMOSPHERE.aurora.dirIntensity, auroraAtmoBlend);
     }
 
+    // Naturally reveal golden fireflies during dusk & starlit night (and during aurora restoration)
+    world.goldenFireflies.visible = nightFactor > 0.25 || auroraAtmoBlend > 0.2;
+
     skyMat.uniforms.uZenith.value.copy(_baseZ);
     skyMat.uniforms.uHorizon.value.copy(_baseH);
     skyMat.uniforms.uSunColor.value.copy(_baseS);
     skyMat.uniforms.uSunDir.value.copy(_baseSD).normalize();
+    skyMat.uniforms.uNightFactor.value = clamp(
+      Math.max(nightFactor, eclipseAtmoBlend * 0.45) * (1 - auroraAtmoBlend),
+      0,
+      1,
+    );
+    skyMat.uniforms.uTime.value = elapsed;
     (scene.fog as THREE.FogExp2).color.copy(_baseF);
     hemiLight.color.copy(_baseHS);
     hemiLight.groundColor.copy(_baseHG);
@@ -4021,9 +4346,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       sealOvercharge || storyState.worldRestored ? 0xfef08a : reclaimedCount >= 2 ? 0xbae6fd : 0x7dd3fc,
     );
 
-    // Animate Solace Haven Village & Scenic Valley Landmarks
+    // Animate Solace Haven Village, Scenic Valley Landmarks & Boss Fight Arenas
     world.village.update(dt, elapsed, player.pos);
     world.updateLandmarks(dt, elapsed);
+    arenaEngagementState.kurogane = kurogane.engaged;
+    arenaEngagementState.mizuchi = mizuchi.engaged;
+    arenaEngagementState.vaelor = vaelor.engaged;
+    world.updateBossArenas(dt, elapsed, arenaEngagementState);
 
     world.shrineRuneRing.rotation.y = elapsed * (kurogane.engaged ? 0.55 : 0.12);
     world.waterRuneRing.rotation.y = -elapsed * (mizuchi.engaged ? 0.65 : 0.14);
@@ -4086,10 +4415,35 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     world.ambientParticles.position.y = Math.sin(elapsed * 0.6) * 0.8;
   }
 
-  // Initial UI & Launch Opening Awakening Cutscene
+  // Restore persisted boss respawn cooldowns on load
+  const bootNow = Date.now();
+  const bossPairs: { id: BossId; boss: BaseBoss }[] = [
+    { id: 'kurogane', boss: kurogane },
+    { id: 'mizuchi', boss: mizuchi },
+    { id: 'vaelor', boss: vaelor },
+  ];
+  for (const entry of bossPairs) {
+    const respawnAt = progression.bossRespawnAt[entry.id];
+    if (respawnAt !== null && respawnAt > bootNow) {
+      entry.boss.dead = true;
+      entry.boss.hp = 0;
+      entry.boss.engaged = false;
+      entry.boss.group.visible = false;
+    } else if (respawnAt !== null && respawnAt <= bootNow) {
+      progression.bossRespawnAt[entry.id] = null;
+    }
+  }
+
+  // Initial UI & Launch Opening Awakening Cutscene (only on first run!)
   updatePlayerHPUI();
   updateShardHUD();
-  startOpeningIntro();
+  updateGoldHUD();
+  if (progression.introSeen) {
+    setGameplayUIVisible(true);
+    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+  } else {
+    startOpeningIntro();
+  }
 
   if (!isSoftwareGl) {
     renderer.compile(scene, camera);
@@ -4156,7 +4510,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       if (!pr.hitBoss && active) {
         if (Math.hypot(pr.mesh.position.x - active.pos.x, pr.mesh.position.z - active.pos.z) < 2.9) {
           pr.hitBoss = true;
-          damageBoss(active, 45, true);
+          damageBoss(active, liveStats.skillDamage, true);
         }
       }
     };
@@ -4202,22 +4556,29 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
       vfx.update(rawDt, onProjectileHit);
       updateAtmosphereAndWorld(rawDt, elapsed);
-      if (storyState.endingTimer <= 0) showEndingCard();
+      if (storyState.endingTimer <= 0) finishFirstStoryCompletion();
       renderer.render(scene, camera);
       scheduleNext();
       return;
     }
 
-    if (storyState.endingMode === 'CARD') {
-      const ang = elapsed * 0.18;
-      const py = getTerrainHeight(0, 0);
-      camera.position.set(Math.sin(ang) * 19.5, py + 7.8, Math.cos(ang) * 19.5);
-      camera.lookAt(0, py + 4.4, 0);
-      vfx.update(rawDt, onProjectileHit);
-      updateAtmosphereAndWorld(rawDt, elapsed);
-      renderer.render(scene, camera);
-      scheduleNext();
-      return;
+    // Periodic 5-minute boss respawn checker & background auto-save
+    respawnCheckTimer += rawDt;
+    if (
+      respawnCheckTimer >= 0.75 &&
+      !openingIntro.active &&
+      !bossIntro.active &&
+      !bossDeath.active &&
+      !sealCutscene.active
+    ) {
+      respawnCheckTimer = 0;
+      checkBossRespawns();
+    }
+
+    autoSaveTimer += rawDt;
+    if (autoSaveTimer >= 15.0) {
+      autoSaveTimer = 0;
+      persistProgress(false);
     }
 
     if (openingIntro.active) {
@@ -4309,29 +4670,135 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       (storyState.shards.ember ? 1 : 0) +
       (storyState.shards.tide ? 1 : 0) +
       (storyState.shards.eclipse ? 1 : 0);
+    const totalBossKills =
+      progression.bossDefeatCount.kurogane +
+      progression.bossDefeatCount.mizuchi +
+      progression.bossDefeatCount.vaelor;
     return {
+      gold: progression.gold,
       hp: Math.ceil(player.hp),
       maxHp: player.maxHp,
       stamina: Math.round(player.stamina),
-      maxStamina: 100,
+      maxStamina: player.maxStamina,
       shards: { ...storyState.shards },
       bossesDefeated,
+      totalBossKills,
       damageTaken: Math.round(storyState.damageTaken),
-      comboDamages: [16, 20, 34],
-      skillDamage: 45,
-      skillCooldown: 4.2,
+      comboDamages: [...liveStats.comboDamages] as [number, number, number],
+      skillDamage: liveStats.skillDamage,
+      skillCooldown: liveStats.skillCooldown,
       weaponName: 'Aetheris Katana',
-      weaponLevel: 1,
-      weaponMaxLevel: 20,
-      talents: {
-        normalAttackLevel: 1,
-        skillAttackLevel: 1,
-        healthLevel: 1,
-      },
+      weaponLevel: progression.weaponLevel,
+      weaponMaxLevel: MAX_WEAPON_LEVEL,
+      weaponAtkBonus: liveStats.weaponAtkBonus,
+      talents: { ...progression.talents },
+      storyCompleted: progression.storyCompleted,
     };
   };
 
+  const upgradeTalent = (talent: TalentKey): UpgradeResult => {
+    const currentLevel =
+      talent === 'normal'
+        ? progression.talents.normalAttackLevel
+        : talent === 'skill'
+          ? progression.talents.skillAttackLevel
+          : progression.talents.healthLevel;
+    const cost = getTalentUpgradeCost(talent, currentLevel);
+    if (cost === null || currentLevel >= MAX_TALENT_LEVEL) {
+      return { ok: false, reason: 'max_level', snapshot: getCharacterSnapshot() };
+    }
+    if (progression.gold < cost) {
+      return { ok: false, reason: 'insufficient_gold', cost, snapshot: getCharacterSnapshot() };
+    }
+
+    progression.gold -= cost;
+    if (talent === 'normal') progression.talents.normalAttackLevel += 1;
+    else if (talent === 'skill') progression.talents.skillAttackLevel += 1;
+    else progression.talents.healthLevel += 1;
+
+    refreshLiveCombatStats();
+    updateGoldHUD();
+    unlockAudio();
+    audio.playHealChime();
+    persistProgress(true);
+    return { ok: true, cost, snapshot: getCharacterSnapshot() };
+  };
+
+  const upgradeWeapon = (): UpgradeResult => {
+    const cost = getWeaponUpgradeCost(progression.weaponLevel);
+    if (cost === null || progression.weaponLevel >= MAX_WEAPON_LEVEL) {
+      return { ok: false, reason: 'max_level', snapshot: getCharacterSnapshot() };
+    }
+    if (progression.gold < cost) {
+      return { ok: false, reason: 'insufficient_gold', cost, snapshot: getCharacterSnapshot() };
+    }
+
+    progression.gold -= cost;
+    progression.weaponLevel += 1;
+    refreshLiveCombatStats();
+    updateGoldHUD();
+    unlockAudio();
+    audio.playHealChime();
+    persistProgress(true);
+    return { ok: true, cost, snapshot: getCharacterSnapshot() };
+  };
+
+  const saveProgressNow = (): number => {
+    const ts = persistProgress(true);
+    unlockAudio();
+    audio.playHealChime();
+    return ts;
+  };
+
+  const getSettingsSnapshot = (): SettingsSnapshot => {
+    checkBossRespawns();
+    const totalBossKills =
+      progression.bossDefeatCount.kurogane +
+      progression.bossDefeatCount.mizuchi +
+      progression.bossDefeatCount.vaelor;
+    return {
+      settings: {
+        ...progression.settings,
+        soundEnabled: audio.enabled,
+      },
+      lastSavedAt: progression.lastSavedAt,
+      gold: progression.gold,
+      totalBossKills,
+      storyCompleted: progression.storyCompleted,
+      timeOfDayPhase: getTimeOfDayPhaseLabel(worldTimeOfDay),
+      bossRespawnAt: { ...progression.bossRespawnAt },
+    };
+  };
+
+  const updateSettings = (patch: Partial<GameSettings>): SettingsSnapshot => {
+    if (patch.soundEnabled !== undefined) {
+      unlockAudio();
+      const enabled = audio.setEnabled(patch.soundEnabled);
+      progression.settings.soundEnabled = enabled;
+      const soundBtn = document.getElementById('sound-toggle');
+      if (soundBtn) soundBtn.textContent = enabled ? '🔊' : '🔇';
+    }
+    if (patch.cameraSensitivity !== undefined && Number.isFinite(patch.cameraSensitivity)) {
+      progression.settings.cameraSensitivity = clamp(patch.cameraSensitivity, 0.5, 2.0);
+    }
+    if (patch.autoSave !== undefined) {
+      progression.settings.autoSave = Boolean(patch.autoSave);
+    }
+    persistProgress(true);
+    return getSettingsSnapshot();
+  };
+
+  const returnToPlaza = () => {
+    respawnPlayer();
+    showSealToast('✦ Returned to Central Plaza ✦', 2400);
+  };
+
+  const resetAllProgress = () => {
+    resetFullGameRun();
+  };
+
   const dispose = () => {
+    persistProgress(true);
     disposed = true;
     viewportSyncTimers.forEach((id) => window.clearTimeout(id));
     viewportSyncTimers.length = 0;
@@ -4342,6 +4809,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     document.body.classList.remove('boss-cutscene-active');
     rpgDialogueBoxEl?.classList.remove('visible', 'interactive');
     document.getElementById('interact-prompt-btn')?.classList.remove('visible');
+    document.getElementById('boss-respawn-banner')?.classList.remove('visible');
     cancelAnimationFrame(frameId);
     window.clearTimeout(frameId);
     if (sealToastTimeout !== null) window.clearTimeout(sealToastTimeout);
@@ -4357,5 +4825,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     dispose,
     setMenuPaused,
     getCharacterSnapshot,
+    upgradeTalent,
+    upgradeWeapon,
+    saveProgressNow,
+    getSettingsSnapshot,
+    updateSettings,
+    returnToPlaza,
+    resetAllProgress,
   };
 }

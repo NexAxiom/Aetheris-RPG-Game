@@ -167,8 +167,8 @@ export class AudioEngine {
     this.unlocked = false;
   }
 
-  toggle(): boolean {
-    this.enabled = !this.enabled;
+  setEnabled(value: boolean): boolean {
+    this.enabled = value;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.enabled ? 0.82 : 0.0, this.ctx.currentTime, 0.08);
     }
@@ -176,6 +176,10 @@ export class AudioEngine {
       this.bossBgmEl.play().catch(() => {});
     }
     return this.enabled;
+  }
+
+  toggle(): boolean {
+    return this.setEnabled(!this.enabled);
   }
 
   setMusicTrack(track: MusicTrack) {
