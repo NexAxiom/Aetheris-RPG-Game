@@ -1,0 +1,6 @@
+{
+  "name": "Aetheris — The Shattered Aether",
+  "description": "A 3D anime open-world action RPG featuring sword combat, elemental boss battles, and a handcrafted valley to restore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

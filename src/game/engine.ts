@@ -1,0 +1,4215 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { AudioEngine } from './audio';
+import {
+  BaseBoss,
+  BossContext,
+  BossId,
+  animateKuroganeAmbient,
+  animateMizuchiAmbient,
+  animateVaelorAmbient,
+  buildKurogane,
+  buildMizuchi,
+  buildVaelor,
+  clearKuroganeHazards,
+  clearMizuchiHazards,
+  clearVaelorHazards,
+  resetKurogane,
+  resetMizuchi,
+  resetVaelor,
+  tryKuroganeParry,
+  updateKurogane,
+  updateMizuchi,
+  updateVaelor,
+} from './bosses';
+import {
+  ATMOSPHERE,
+  CONFIG,
+  ECLIPSE_ARENA,
+  SHRINE_ARENA,
+  WATER_ARENA,
+  clamp,
+  createRNG,
+  createToonGradientMap,
+  getBridgeHeight,
+  getSurfaceType,
+  getTerrainHeight,
+  getWalkableHeight,
+  isInWaterSanctum,
+  lerp,
+} from './constants';
+import { AttackKind, createPlayerAnimator } from './playerAnimation';
+import { buildAnimeCharacter } from './playerModel';
+import { VFXManager } from './vfx';
+import { VillageNPC } from './village';
+import { buildWorld } from './world';
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
+  const isSoftwareGl = detectSoftwareWebGL();
+  const rng = createRNG(20261212);
+  const audio = new AudioEngine();
+  const clock = new THREE.Clock();
+
+  // =========================================================================
+  // 1. RENDERER, ROOM ENVIRONMENT, LIGHTING & SKY DOME
+  // =========================================================================
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: !isSoftwareGl,
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(
+    isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO),
+  );
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = !isSoftwareGl;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(ATMOSPHERE.day.fogColor.getHex(), 0.0023);
+
+  // Subtle studio environment reflection so metallic gold trim & katana blade gleam naturally
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmremGenerator.dispose();
+
+  const camera = new THREE.PerspectiveCamera(
+    CONFIG.BASE_FOV,
+    window.innerWidth / window.innerHeight,
+    0.2,
+    720,
+  );
+
+  const toonGradientMap = createToonGradientMap();
+
+  const ambientLight = new THREE.AmbientLight(0x9ec0d8, 0.28);
+  scene.add(ambientLight);
+
+  const hemiLight = new THREE.HemisphereLight(
+    ATMOSPHERE.day.hemiSky.getHex(),
+    ATMOSPHERE.day.hemiGround.getHex(),
+    0.72,
+  );
+  scene.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(
+    ATMOSPHERE.day.dirColor.getHex(),
+    ATMOSPHERE.day.dirIntensity,
+  );
+  sunLight.castShadow = !isSoftwareGl;
+  sunLight.shadow.mapSize.width = 1024;
+  sunLight.shadow.mapSize.height = 1024;
+  sunLight.shadow.camera.near = 5;
+  sunLight.shadow.camera.far = 140;
+  const d = 40;
+  sunLight.shadow.camera.left = -d;
+  sunLight.shadow.camera.right = d;
+  sunLight.shadow.camera.top = d;
+  sunLight.shadow.camera.bottom = -d;
+  sunLight.shadow.bias = -0.0007;
+  scene.add(sunLight);
+  scene.add(sunLight.target);
+
+  // Subtle cool sky rim-light opposite the sun for crisp anime silhouette separation
+  const rimLight = new THREE.DirectionalLight(0x8cd8ff, 0.44);
+  rimLight.castShadow = false;
+  scene.add(rimLight);
+  scene.add(rimLight.target);
+
+  const skyGeo = new THREE.SphereGeometry(540, 32, 20);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uZenith: { value: ATMOSPHERE.day.zenith.clone() },
+      uHorizon: { value: ATMOSPHERE.day.horizon.clone() },
+      uSunColor: { value: ATMOSPHERE.day.sunColor.clone() },
+      uSunDir: { value: ATMOSPHERE.day.sunDir.clone() },
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uZenith;
+      uniform vec3 uHorizon;
+      uniform vec3 uSunColor;
+      uniform vec3 uSunDir;
+      varying vec3 vWorldPos;
+      void main() {
+        vec3 dir = normalize(vWorldPos);
+        float h = clamp(dir.y, 0.0, 1.0);
+        vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
+        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        float halo = pow(sunDot, 14.0) * 0.34;
+        float disc = smoothstep(0.9968, 0.9985, sunDot);
+        col += uSunColor * (halo + disc * 1.1);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  // =========================================================================
+  // 2. BUILD WORLD, VFX, UPGRADED PLAYER & 3 BOSSES
+  // =========================================================================
+  const world = buildWorld(scene, toonGradientMap, rng);
+  const vfx = new VFXManager(scene, camera, document.getElementById('damage-layer'));
+
+  const playerStartPos = new THREE.Vector3(0, getWalkableHeight(0, 6.5), 6.5);
+  const playerRig = buildAnimeCharacter(scene, toonGradientMap, playerStartPos);
+  const playerAnimator = createPlayerAnimator();
+
+  const player = {
+    rig: playerRig,
+    pos: playerStartPos.clone(),
+    vel: new THREE.Vector3(0, 0, 0),
+    yaw: Math.PI,
+    onGround: true,
+    coyoteTimer: 0,
+    hp: 100,
+    maxHp: 100,
+    dead: false,
+    iFrameTimer: 0,
+    stamina: 100,
+    isSprinting: false,
+    dashTimer: 0,
+    dashCooldown: 0,
+    dashDir: new THREE.Vector3(0, 0, -1),
+    attackTimer: 0,
+    attackDuration: 0.36,
+    attackKind: 'combo' as AttackKind,
+    attackVfxFired: false,
+    comboStep: 0,
+    comboWindow: 0,
+    attackHitDone: false,
+    skillCooldown: 0,
+    landTimer: 0,
+    landStrength: 0,
+    animTime: 0,
+    lastStepCycle: 0,
+  };
+
+  const kurogane = buildKurogane(scene, toonGradientMap);
+  const mizuchi = buildMizuchi(scene, toonGradientMap);
+  const vaelor = buildVaelor(scene, toonGradientMap);
+
+  // =========================================================================
+  // 3. STORY PROGRESSION, HUD HELPERS & ATMOSPHERE STATE
+  // =========================================================================
+  const storyState = {
+    startTime: performance.now(),
+    damageTaken: 0,
+    shards: { ember: false, tide: false, eclipse: false },
+    sealBroken: false,
+    worldRestored: false,
+    endingMode: 'NONE' as 'NONE' | 'SLOWMO' | 'CUTSCENE' | 'CARD',
+    endingTimer: 0,
+    cutsceneStartCam: new THREE.Vector3(),
+  };
+
+  // Cinematic Boss Intro Cutscene Director State
+  const BOSS_INTRO_META: Record<
+    BossId,
+    { tag: string; name: string; epithet: string; theme: 'theme-crimson' | 'theme-aqua' | 'theme-violet'; duration: number }
+  > = {
+    kurogane: {
+      tag: 'SHRINE WARDEN',
+      name: 'KUROGANE',
+      epithet: 'Blade of the Fallen Torii',
+      theme: 'theme-crimson',
+      duration: 4.6,
+    },
+    mizuchi: {
+      tag: 'TIDE SOVEREIGN',
+      name: 'MIZUCHI',
+      epithet: 'Empress of the Sunken Tide',
+      theme: 'theme-aqua',
+      duration: 4.6,
+    },
+    vaelor: {
+      tag: 'THE ECLIPSE SOVEREIGN',
+      name: 'VAELOR',
+      epithet: 'Herald of the Shattered Sun',
+      theme: 'theme-violet',
+      duration: 4.8,
+    },
+  };
+
+  const bossIntro = {
+    active: false,
+    bossId: null as BossId | null,
+    timer: 0,
+    duration: 4.6,
+    played: { kurogane: false, mizuchi: false, vaelor: false },
+    pulse1: false,
+    pulse2: false,
+    pulse3: false,
+    cardShown: false,
+    savedPlayerPos: new THREE.Vector3(),
+  };
+
+  // Opening Awakening RPG Cutscene Director (4 auto-advancing beats, ~15.5s)
+  const OPENING_BEATS = [
+    {
+      start: 0.0,
+      end: 4.2,
+      line: 'The valley is silent... The Aether Monolith has shattered.',
+    },
+    {
+      start: 4.2,
+      end: 8.2,
+      line: 'Three shards torn away — dragged into the Shrine, the Tide, and the Eclipse.',
+    },
+    {
+      start: 8.2,
+      end: 12.2,
+      line: 'Kurogane, Mizuchi, Vaelor... I will reclaim every shard and restore Aetheris.',
+    },
+    {
+      start: 12.2,
+      end: 15.5,
+      line: "Let's move.",
+    },
+  ];
+
+  const openingIntro = {
+    active: false,
+    timer: 0,
+    duration: 15.5,
+    currentBeat: -1,
+    typedChars: 0,
+    lastTickChar: -1,
+    boxShown: false,
+    monolithSparkDone: false,
+    monolithPulseDone: false,
+    katanaDrawDone: false,
+  };
+
+  // Monolith Light Beam -> Eclipse Barrier Shatter Cutscene (triggers after 2nd boss defeat)
+  const SEAL_CUTSCENE_BEATS = [
+    {
+      start: 0.35,
+      end: 4.1,
+      line: 'The Ember and Tide shards resonate — the Monolith is channeling its light!',
+    },
+    {
+      start: 4.1,
+      end: 7.7,
+      line: 'The Eclipse Seal has shattered! Vaelor awaits at Eclipse Peak.',
+    },
+  ];
+
+  interface BarrierShard {
+    mesh: THREE.Mesh;
+    vel: THREE.Vector3;
+    rotVel: THREE.Vector3;
+    life: number;
+    maxLife: number;
+  }
+
+  const sealCutscene = {
+    active: false,
+    pendingDelay: 0,
+    timer: 0,
+    duration: 8.4,
+    currentBeat: -1,
+    typedChars: 0,
+    lastTickChar: -1,
+    boxShown: false,
+    chargePulseDone: false,
+    beamFired: false,
+    barrierShattered: false,
+    beamLen: 96.6,
+    beamStart: new THREE.Vector3(),
+    beamEnd: new THREE.Vector3(),
+    beamDir: new THREE.Vector3(),
+    beamRight: new THREE.Vector3(),
+    beamGroup: null as THREE.Group | null,
+    beamBodyGroup: null as THREE.Group | null,
+    beamCoreMat: null as THREE.MeshBasicMaterial | null,
+    beamMidMat: null as THREE.MeshBasicMaterial | null,
+    beamOuterMat: null as THREE.MeshBasicMaterial | null,
+    muzzleOrb: null as THREE.Mesh | null,
+    muzzleOrbMat: null as THREE.MeshBasicMaterial | null,
+    beamRings: [] as THREE.Mesh[],
+    impactRing: null as THREE.Mesh | null,
+    impactHalo: null as THREE.Mesh | null,
+    shards: [] as BarrierShard[],
+  };
+
+  const cleanupSealCutsceneVisuals = () => {
+    if (sealCutscene.beamGroup) {
+      sealCutscene.beamGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+      scene.remove(sealCutscene.beamGroup);
+      sealCutscene.beamGroup = null;
+      sealCutscene.beamBodyGroup = null;
+      sealCutscene.beamCoreMat = null;
+      sealCutscene.beamMidMat = null;
+      sealCutscene.beamOuterMat = null;
+      sealCutscene.muzzleOrb = null;
+      sealCutscene.muzzleOrbMat = null;
+      sealCutscene.beamRings = [];
+    }
+    if (sealCutscene.impactRing) {
+      sealCutscene.impactRing.geometry.dispose();
+      (sealCutscene.impactRing.material as THREE.Material).dispose();
+      scene.remove(sealCutscene.impactRing);
+      sealCutscene.impactRing = null;
+    }
+    if (sealCutscene.impactHalo) {
+      sealCutscene.impactHalo.geometry.dispose();
+      (sealCutscene.impactHalo.material as THREE.Material).dispose();
+      scene.remove(sealCutscene.impactHalo);
+      sealCutscene.impactHalo = null;
+    }
+    for (const s of sealCutscene.shards) {
+      s.mesh.geometry.dispose();
+      (s.mesh.material as THREE.Material).dispose();
+      scene.remove(s.mesh);
+    }
+    sealCutscene.shards = [];
+  };
+
+  // Bespoke Cinematic Boss Death Cutscene Director (Kurogane, Mizuchi & Epic Vaelor Supernova)
+  interface DeathParticleShard {
+    mesh: THREE.Mesh;
+    vel: THREE.Vector3;
+    rotVel: THREE.Vector3;
+    life: number;
+    maxLife: number;
+    swirlAngle?: number;
+    swirlRadius?: number;
+  }
+
+  const bossDeath = {
+    active: false,
+    bossId: null as BossId | null,
+    timer: 0,
+    duration: 4.8,
+    phase1Done: false,
+    phase2Done: false,
+    dissolved: false,
+    beamSpawned: false,
+    bannerShown: false,
+    pendingSealChain: false,
+    bossBasePos: new THREE.Vector3(),
+    shards: [] as DeathParticleShard[],
+    vfxGroup: null as THREE.Group | null,
+    supernovaCore: null as THREE.Mesh | null,
+    supernovaRing1: null as THREE.Mesh | null,
+    supernovaRing2: null as THREE.Mesh | null,
+    supernovaFlash: null as THREE.Mesh | null,
+  };
+
+  const cleanupBossDeathVisuals = () => {
+    if (bossDeath.vfxGroup) {
+      bossDeath.vfxGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
+      scene.remove(bossDeath.vfxGroup);
+      bossDeath.vfxGroup = null;
+      bossDeath.supernovaCore = null;
+      bossDeath.supernovaRing1 = null;
+      bossDeath.supernovaRing2 = null;
+      bossDeath.supernovaFlash = null;
+    }
+    for (const s of bossDeath.shards) {
+      s.mesh.geometry.dispose();
+      (s.mesh.material as THREE.Material).dispose();
+      scene.remove(s.mesh);
+    }
+    bossDeath.shards = [];
+  };
+
+  // Solace Haven Village Interactive NPC Dialogue & Healing Shrine State
+  type VillageInteractable = { type: 'shrine' } | { type: 'npc'; npc: VillageNPC };
+  const npcDialogue = {
+    active: false,
+    npc: null as VillageNPC | null,
+    lines: [] as string[],
+    lineIndex: 0,
+    typedChars: 0,
+    timer: 0,
+    lastTickChar: -1,
+  };
+  let activeInteractable: VillageInteractable | null = null;
+  let shrineHealCooldown = 0;
+
+  let isSunset = false;
+  let atmoBlend = 0;
+  let eclipseAtmoBlend = 0;
+  let auroraAtmoBlend = 0;
+  let sealToastTimeout: number | null = null;
+  let victoryBannerTimeout: number | null = null;
+
+  const showSealToast = (msg: string, duration = 2600) => {
+    const el = document.getElementById('seal-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('visible');
+    if (sealToastTimeout !== null) window.clearTimeout(sealToastTimeout);
+    sealToastTimeout = window.setTimeout(() => el.classList.remove('visible'), duration);
+  };
+
+  const updateShardHUD = () => {
+    document.getElementById('shard-ember')?.classList.toggle('lit', storyState.shards.ember);
+    document.getElementById('shard-tide')?.classList.toggle('lit', storyState.shards.tide);
+    document.getElementById('shard-eclipse')?.classList.toggle('lit', storyState.shards.eclipse);
+  };
+
+  const updatePlayerHPUI = () => {
+    const pct = clamp((player.hp / player.maxHp) * 100, 0, 100);
+    const fill = document.getElementById('player-hp-fill');
+    const delay = document.getElementById('player-hp-delay');
+    const text = document.getElementById('player-hp-text');
+    if (fill) fill.style.width = `${pct}%`;
+    if (delay) delay.style.width = `${pct}%`;
+    if (text) text.textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
+  };
+
+  const updateBossHPUI = (bossObj: BaseBoss | null) => {
+    if (!bossObj) return;
+    const pct = clamp((bossObj.hp / bossObj.maxHp) * 100, 0, 100);
+    const fill = document.getElementById('boss-hp-fill');
+    const delay = document.getElementById('boss-hp-delay');
+    if (fill) fill.style.width = `${pct}%`;
+    if (delay) delay.style.width = `${pct}%`;
+  };
+
+  const showBossHUD = (bossObj: BaseBoss, themeClass: 'theme-crimson' | 'theme-aqua' | 'theme-violet') => {
+    const hud = document.getElementById('boss-hud');
+    const title = document.getElementById('boss-title');
+    const badge = document.getElementById('boss-phase-badge');
+    if (hud) hud.className = `visible ${themeClass}`;
+    if (title) title.textContent = bossObj.title;
+    if (badge) {
+      badge.textContent = bossObj.phase === 2 ? 'PHASE II' : 'PHASE I';
+      badge.classList.toggle('enraged', bossObj.phase === 2);
+    }
+    updateBossHPUI(bossObj);
+  };
+
+  const hideBossHUD = () => {
+    document.getElementById('boss-hud')?.classList.remove('visible');
+  };
+
+  const getActiveBoss = (): BaseBoss | null => {
+    if (kurogane.engaged && !kurogane.dead) return kurogane;
+    if (mizuchi.engaged && !mizuchi.dead) return mizuchi;
+    if (vaelor.engaged && !vaelor.dead) return vaelor;
+    return null;
+  };
+
+  const anyOtherBossEngaged = (excludeId: BossId): boolean => {
+    if (excludeId !== 'kurogane' && kurogane.engaged) return true;
+    if (excludeId !== 'mizuchi' && mizuchi.engaged) return true;
+    if (excludeId !== 'vaelor' && vaelor.engaged) return true;
+    return false;
+  };
+
+  const damagePlayer = (amount: number) => {
+    if (
+      player.dead ||
+      player.iFrameTimer > 0 ||
+      storyState.endingMode !== 'NONE' ||
+      bossIntro.active ||
+      bossDeath.active ||
+      openingIntro.active ||
+      sealCutscene.active ||
+      sealCutscene.pendingDelay > 0
+    ) {
+      return;
+    }
+    player.hp = Math.max(0, player.hp - amount);
+    storyState.damageTaken += amount;
+    player.iFrameTimer = 0.65;
+    audio.playPlayerHurt();
+    vfx.triggerShake(0.32);
+    vfx.spawnBurst(player.pos, 0xfb7185, 10, 1.5);
+    vfx.spawnDamageNumber(player.pos, amount, 'player-hit');
+    updatePlayerHPUI();
+
+    if (player.hp <= 0) {
+      player.dead = true;
+      closeNpcDialogue();
+      audio.setMusicTrack('explore');
+      document.getElementById('defeat-overlay')?.classList.add('visible');
+    }
+  };
+
+  const setGameplayUIVisible = (visible: boolean) => {
+    const hud = document.getElementById('hud');
+    const joy = document.getElementById('joystick-zone');
+    const cluster = document.getElementById('combat-cluster');
+    if (hud) hud.style.opacity = visible ? '1' : '0';
+    if (joy) joy.style.display = visible ? 'flex' : 'none';
+    if (cluster) cluster.style.display = visible ? 'block' : 'none';
+    if (!visible) {
+      document.getElementById('interact-prompt-btn')?.classList.remove('visible');
+    }
+  };
+
+  const setDialogueSpeaker = (name: string, role: string, interactive = false) => {
+    const nameEl = document.getElementById('rpg-speaker-name');
+    const roleEl = document.getElementById('rpg-speaker-role');
+    const boxEl = document.getElementById('rpg-dialogue-box');
+    if (nameEl) nameEl.textContent = name;
+    if (roleEl) roleEl.textContent = role;
+    if (boxEl) boxEl.classList.toggle('interactive', interactive);
+  };
+
+  const closeNpcDialogue = () => {
+    if (!npcDialogue.active) return;
+    npcDialogue.active = false;
+    npcDialogue.npc = null;
+    npcDialogue.lines = [];
+    npcDialogue.lineIndex = 0;
+    npcDialogue.typedChars = 0;
+    npcDialogue.timer = 0;
+    const boxEl = document.getElementById('rpg-dialogue-box');
+    boxEl?.classList.remove('visible', 'interactive');
+  };
+
+  const openNpcDialogue = (npc: VillageNPC) => {
+    const lines = npc.getLines({
+      shards: storyState.shards,
+      sealBroken: storyState.sealBroken,
+      worldRestored: storyState.worldRestored,
+      isSunset,
+    });
+    if (lines.length === 0) return;
+    npcDialogue.active = true;
+    npcDialogue.npc = npc;
+    npcDialogue.lines = lines;
+    npcDialogue.lineIndex = 0;
+    npcDialogue.typedChars = 0;
+    npcDialogue.timer = 0;
+    npcDialogue.lastTickChar = -1;
+
+    setDialogueSpeaker(npc.name, npc.role, true);
+    const dlgText = document.getElementById('rpg-dialogue-text');
+    const dlgFill = document.getElementById('rpg-dialogue-progress-fill');
+    if (dlgText) dlgText.textContent = '';
+    if (dlgFill) dlgFill.style.transform = `scaleX(${1 / lines.length})`;
+    document.getElementById('rpg-dialogue-box')?.classList.add('visible');
+    document.getElementById('interact-prompt-btn')?.classList.remove('visible');
+
+    // Gently face Kael toward the villager
+    player.yaw = Math.atan2(npc.pos.x - player.pos.x, npc.pos.z - player.pos.z);
+    audio.playDialogueTick();
+  };
+
+  const triggerVillageInteract = () => {
+    if (
+      player.dead ||
+      openingIntro.active ||
+      bossIntro.active ||
+      bossDeath.active ||
+      sealCutscene.active ||
+      storyState.endingMode !== 'NONE'
+    ) {
+      return;
+    }
+
+    if (npcDialogue.active) {
+      const currentLine = npcDialogue.lines[npcDialogue.lineIndex] || '';
+      const dlgText = document.getElementById('rpg-dialogue-text');
+      const dlgFill = document.getElementById('rpg-dialogue-progress-fill');
+      if (npcDialogue.typedChars < currentLine.length) {
+        npcDialogue.typedChars = currentLine.length;
+        if (dlgText) dlgText.textContent = currentLine;
+        audio.playDialogueTick();
+      } else if (npcDialogue.lineIndex < npcDialogue.lines.length - 1) {
+        npcDialogue.lineIndex += 1;
+        npcDialogue.typedChars = 0;
+        npcDialogue.timer = 0;
+        npcDialogue.lastTickChar = -1;
+        if (dlgText) dlgText.textContent = '';
+        if (dlgFill) {
+          dlgFill.style.transform = `scaleX(${(npcDialogue.lineIndex + 1) / npcDialogue.lines.length})`;
+        }
+        audio.playDialogueTick();
+      } else {
+        closeNpcDialogue();
+      }
+      return;
+    }
+
+    if (!activeInteractable) return;
+
+    if (activeInteractable.type === 'shrine') {
+      if (shrineHealCooldown > 0) return;
+      shrineHealCooldown = 2.0;
+      player.hp = player.maxHp;
+      player.stamina = 100;
+      updatePlayerHPUI();
+      audio.playHealChime();
+      vfx.spawnBurst(new THREE.Vector3(player.pos.x, player.pos.y + 1.0, player.pos.z), 0x34d399, 18, 2.2);
+      vfx.spawnBurst(new THREE.Vector3(player.pos.x, player.pos.y + 1.4, player.pos.z), 0xfef08a, 14, 1.9);
+      vfx.spawnBurst(
+        new THREE.Vector3(
+          world.village.healingShrinePos.x,
+          world.village.healingShrinePos.y + 1.8,
+          world.village.healingShrinePos.z,
+        ),
+        0x5eead4,
+        16,
+        2.5,
+      );
+      showSealToast('✦ Restored at Sanctuary Shrine — Full HP & Stamina ✦', 2800);
+    } else if (activeInteractable.type === 'npc') {
+      openNpcDialogue(activeInteractable.npc);
+    }
+  };
+
+  const startOpeningIntro = () => {
+    closeNpcDialogue();
+    openingIntro.active = true;
+    openingIntro.timer = 0;
+    openingIntro.currentBeat = -1;
+    openingIntro.typedChars = 0;
+    openingIntro.lastTickChar = -1;
+    openingIntro.boxShown = false;
+    openingIntro.monolithSparkDone = false;
+    openingIntro.monolithPulseDone = false;
+    openingIntro.katanaDrawDone = false;
+
+    input.jumpQueued = false;
+    input.dashQueued = false;
+    input.dashHeld = false;
+    input.attackQueued = false;
+    input.skillQueued = false;
+    player.vel.set(0, 0, 0);
+
+    // Stage Kael at Central Plaza facing the Shattered Monolith
+    const plazaY = getWalkableHeight(0, 6.5);
+    player.pos.set(0, plazaY, 6.5);
+    player.yaw = Math.PI;
+    player.rig.group.position.copy(player.pos);
+    player.rig.group.rotation.y = player.yaw;
+    player.rig.contactShadow.position.set(0, plazaY + 0.05, 6.5);
+
+    setGameplayUIVisible(false);
+    setDialogueSpeaker('Kael', 'Aether Wanderer', false);
+    document.body.classList.add('boss-cutscene-active');
+    document.getElementById('boss-intro-card')?.classList.remove('visible');
+    document.getElementById('cutscene-skip-btn')?.classList.add('visible');
+    const dlgText = document.getElementById('rpg-dialogue-text');
+    const dlgFill = document.getElementById('rpg-dialogue-progress-fill');
+    if (dlgText) dlgText.textContent = '';
+    if (dlgFill) dlgFill.style.transform = 'scaleX(0)';
+
+    camera.fov = 48;
+    camera.updateProjectionMatrix();
+  };
+
+  const finishOpeningIntro = () => {
+    if (!openingIntro.active) return;
+    openingIntro.active = false;
+
+    document.body.classList.remove('boss-cutscene-active');
+    document.getElementById('rpg-dialogue-box')?.classList.remove('visible', 'interactive');
+    document.getElementById('cutscene-skip-btn')?.classList.remove('visible');
+    setGameplayUIVisible(true);
+
+    // Reset hero limbs cleanly to upright plaza ready stance
+    const rig = player.rig;
+    const plazaY = getWalkableHeight(0, 6.5);
+    player.pos.set(0, plazaY, 6.5);
+    player.yaw = Math.PI;
+    rig.group.position.copy(player.pos);
+    rig.group.rotation.y = player.yaw;
+    rig.bodyGroup.position.y = 0;
+    rig.bodyGroup.rotation.set(0, 0, 0);
+    rig.pelvisGroup.rotation.set(0, 0, 0);
+    rig.torsoGroup.rotation.set(0, 0, 0);
+    rig.headGroup.rotation.set(0, 0, 0);
+    rig.leftLeg.rotation.set(0, 0, 0);
+    rig.rightLeg.rotation.set(0, 0, 0);
+    rig.leftShin.rotation.set(0, 0, 0);
+    rig.rightShin.rotation.set(0, 0, 0);
+    rig.leftArm.rotation.set(0, 0, -0.09);
+    rig.rightArm.rotation.set(0.12, 0, 0.09);
+    rig.leftForearm.rotation.set(-0.22, 0, 0);
+    rig.rightForearm.rotation.set(-0.24, 0, 0);
+    rig.swordGroup.rotation.set(Math.PI * 0.44, 0, 0);
+
+    // Align combat camera directly behind Kael looking toward the Monolith
+    camera.fov = CONFIG.BASE_FOV;
+    camera.updateProjectionMatrix();
+    camState.yaw = 0;
+    camState.pitch = 0.26;
+    camState.currentDist = camState.distance;
+    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+
+    storyState.startTime = performance.now();
+  };
+
+  const tryStartBossIntro = (bossId: BossId): boolean => {
+    if (
+      bossIntro.active ||
+      bossDeath.active ||
+      openingIntro.active ||
+      sealCutscene.active ||
+      sealCutscene.pendingDelay > 0 ||
+      bossIntro.played[bossId] ||
+      storyState.endingMode !== 'NONE'
+    ) {
+      return false;
+    }
+    closeNpcDialogue();
+    bossIntro.active = true;
+    bossIntro.bossId = bossId;
+    bossIntro.played[bossId] = true;
+    bossIntro.timer = 0;
+    bossIntro.duration = BOSS_INTRO_META[bossId].duration;
+    bossIntro.pulse1 = false;
+    bossIntro.pulse2 = false;
+    bossIntro.pulse3 = false;
+    bossIntro.cardShown = false;
+
+    // Clear queued player inputs & hide normal gameplay HUD
+    input.jumpQueued = false;
+    input.dashQueued = false;
+    input.dashHeld = false;
+    input.attackQueued = false;
+    input.skillQueued = false;
+    player.vel.set(0, 0, 0);
+    setGameplayUIVisible(false);
+    document.getElementById('rpg-dialogue-box')?.classList.remove('visible');
+
+    // Configure Boss Intro Title Card
+    const meta = BOSS_INTRO_META[bossId];
+    const card = document.getElementById('boss-intro-card');
+    const tagEl = document.getElementById('intro-boss-tag');
+    const nameEl = document.getElementById('intro-boss-name');
+    const epiEl = document.getElementById('intro-boss-epithet');
+    const skipBtn = document.getElementById('cutscene-skip-btn');
+    if (tagEl) tagEl.textContent = meta.tag;
+    if (nameEl) nameEl.textContent = meta.name;
+    if (epiEl) epiEl.textContent = meta.epithet;
+    if (card) card.className = meta.theme;
+    skipBtn?.classList.add('visible');
+    document.body.classList.add('boss-cutscene-active');
+
+    // Stage boss & player cleanly facing each other in the arena
+    if (bossId === 'kurogane') {
+      kurogane.pos.copy(kurogane.homePos);
+      kurogane.yaw = Math.atan2(player.pos.x - kurogane.pos.x, player.pos.z - kurogane.pos.z);
+      kurogane.group.position.copy(kurogane.pos);
+      kurogane.group.rotation.y = kurogane.yaw;
+      kurogane.rightArm.rotation.set(0.35, 0, 0);
+      kurogane.leftArm.rotation.set(-0.1, 0, 0);
+      player.yaw = Math.atan2(kurogane.pos.x - player.pos.x, kurogane.pos.z - player.pos.z);
+      player.rig.group.rotation.y = player.yaw;
+      audio.playBossWindup();
+    } else if (bossId === 'mizuchi') {
+      mizuchi.pos.set(WATER_ARENA.x, WATER_ARENA.waterY - 1.8, WATER_ARENA.z);
+      mizuchi.yaw = Math.atan2(player.pos.x - mizuchi.pos.x, player.pos.z - mizuchi.pos.z);
+      mizuchi.group.position.copy(mizuchi.pos);
+      mizuchi.group.rotation.y = mizuchi.yaw;
+      player.yaw = Math.atan2(mizuchi.pos.x - player.pos.x, mizuchi.pos.z - player.pos.z);
+      player.rig.group.rotation.y = player.yaw;
+      audio.playVortexHum();
+      vfx.spawnWaterRipple(WATER_ARENA.x, WATER_ARENA.waterY, WATER_ARENA.z, 5.5);
+    } else {
+      vaelor.pos.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 12.5, ECLIPSE_ARENA.z);
+      vaelor.yaw = Math.atan2(player.pos.x - vaelor.pos.x, player.pos.z - vaelor.pos.z);
+      vaelor.group.position.copy(vaelor.pos);
+      vaelor.group.rotation.y = vaelor.yaw;
+      vaelor.leftArm.rotation.set(-0.35, 0, 0.35);
+      vaelor.rightArm.rotation.set(-0.35, 0, -0.35);
+      player.yaw = Math.atan2(vaelor.pos.x - player.pos.x, vaelor.pos.z - player.pos.z);
+      player.rig.group.rotation.y = player.yaw;
+      audio.playLaserHum();
+    }
+
+    return true;
+  };
+
+  const finishBossIntro = () => {
+    if (!bossIntro.active || !bossIntro.bossId) return;
+    const bossId = bossIntro.bossId;
+    bossIntro.active = false;
+    bossIntro.bossId = null;
+
+    document.body.classList.remove('boss-cutscene-active');
+    document.getElementById('boss-intro-card')?.classList.remove('visible');
+    document.getElementById('cutscene-skip-btn')?.classList.remove('visible');
+    setGameplayUIVisible(true);
+
+    // Restore standard FOV & orient combat camera cleanly behind the hero facing the boss
+    camera.fov = CONFIG.BASE_FOV;
+    camera.updateProjectionMatrix();
+
+    if (bossId === 'kurogane') {
+      kurogane.pos.copy(kurogane.homePos);
+      kurogane.bodyGroup.position.y = 0;
+      kurogane.rightArm.rotation.set(0.22, 0, 0);
+      kurogane.leftArm.rotation.set(-0.1, 0, 0);
+      kurogane.engaged = true;
+      kurogane.state = 'CHASE';
+      kurogane.attackCooldown = 0.9;
+      showBossHUD(kurogane, 'theme-crimson');
+      audio.setMusicTrack('kurogane');
+      camState.yaw = Math.atan2(player.pos.x - kurogane.pos.x, player.pos.z - kurogane.pos.z);
+      camState.pitch = 0.24;
+    } else if (bossId === 'mizuchi') {
+      mizuchi.pos.copy(mizuchi.homePos);
+      mizuchi.group.position.copy(mizuchi.pos);
+      mizuchi.bodyGroup.position.y = 0;
+      mizuchi.leftArm.rotation.set(0, 0, 0.12);
+      mizuchi.rightArm.rotation.set(0, 0, -0.12);
+      mizuchi.engaged = true;
+      mizuchi.state = 'FLOAT_ORBIT';
+      mizuchi.attackCooldown = 0.95;
+      showBossHUD(mizuchi, 'theme-aqua');
+      audio.setMusicTrack('mizuchi');
+      camState.yaw = Math.atan2(player.pos.x - mizuchi.pos.x, player.pos.z - mizuchi.pos.z);
+      camState.pitch = 0.26;
+    } else {
+      vaelor.pos.copy(vaelor.homePos);
+      vaelor.group.position.copy(vaelor.pos);
+      vaelor.bodyGroup.position.y = 0;
+      vaelor.leftArm.rotation.set(0.12, 0, 0.08);
+      vaelor.rightArm.rotation.set(0.12, 0, -0.08);
+      vaelor.engaged = true;
+      vaelor.state = 'HOVER_STALK';
+      vaelor.attackCooldown = 0.95;
+      showBossHUD(vaelor, 'theme-violet');
+      audio.setMusicTrack('vaelor');
+      camState.yaw = Math.atan2(player.pos.x - vaelor.pos.x, player.pos.z - vaelor.pos.z);
+      camState.pitch = 0.25;
+    }
+    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+  };
+
+  const getBossContext = (): BossContext => ({
+    scene,
+    audio,
+    vfx,
+    playerPos: player.pos,
+    playerYaw: player.yaw,
+    playerDead: player.dead,
+    playerDashTimer: player.dashTimer,
+    sealBroken: storyState.sealBroken,
+    endingActive: storyState.endingMode !== 'NONE',
+    bossIntroActive:
+      bossIntro.active || bossDeath.active || sealCutscene.active || sealCutscene.pendingDelay > 0,
+    monsoonRain: world.monsoonRain,
+    damagePlayer,
+    showBossHUD,
+    hideBossHUD,
+    anyOtherBossEngaged,
+    tryStartBossIntro,
+  });
+
+  const rematchKurogane = () => {
+    clearKuroganeHazards(scene, kurogane);
+    kurogane.dead = false;
+    kurogane.hp = kurogane.maxHp;
+    kurogane.phase = 1;
+    kurogane.pos.copy(kurogane.homePos);
+    kurogane.yaw = kurogane.homeYaw;
+    kurogane.group.position.copy(kurogane.homePos);
+    kurogane.group.rotation.y = kurogane.homeYaw;
+    kurogane.group.scale.setScalar(1);
+    kurogane.bodyGroup.position.set(0, 0, 0);
+    kurogane.bodyGroup.rotation.set(0, 0, 0);
+    kurogane.group.visible = true;
+    kurogane.state = 'IDLE';
+    kurogane.engaged = false;
+    kurogane.parryCooldown = 1.8;
+    kurogane.swingHitDone = false;
+    kurogane.odachi.rotation.set(Math.PI * 0.44, 0, 0);
+    bossIntro.played.kurogane = false;
+    document.getElementById('rematch-btn')?.classList.remove('visible');
+  };
+
+  const rematchMizuchi = () => {
+    clearMizuchiHazards(scene, mizuchi, world.monsoonRain);
+    mizuchi.dead = false;
+    mizuchi.hp = mizuchi.maxHp;
+    mizuchi.phase = 1;
+    mizuchi.pos.copy(mizuchi.homePos);
+    mizuchi.yaw = mizuchi.homeYaw;
+    mizuchi.group.position.copy(mizuchi.homePos);
+    mizuchi.group.rotation.y = mizuchi.homeYaw;
+    mizuchi.group.scale.setScalar(1);
+    mizuchi.bodyGroup.position.set(0, 0, 0);
+    mizuchi.bodyGroup.rotation.set(0, 0, 0);
+    mizuchi.group.visible = true;
+    mizuchi.state = 'IDLE';
+    mizuchi.engaged = false;
+    mizuchi.castPulse = 0;
+    mizuchi.orbRadiusFactor = 1.0;
+    bossIntro.played.mizuchi = false;
+    document.getElementById('rematch-btn')?.classList.remove('visible');
+  };
+
+  const startBossDeathCutscene = (bossId: BossId, chainSealShatter: boolean) => {
+    cleanupBossDeathVisuals();
+    closeNpcDialogue();
+
+    bossDeath.active = true;
+    bossDeath.bossId = bossId;
+    bossDeath.timer = 0;
+    bossDeath.duration = bossId === 'vaelor' ? 7.2 : 4.8;
+    bossDeath.phase1Done = false;
+    bossDeath.phase2Done = false;
+    bossDeath.dissolved = false;
+    bossDeath.beamSpawned = false;
+    bossDeath.bannerShown = false;
+    bossDeath.pendingSealChain = chainSealShatter;
+
+    input.jumpQueued = false;
+    input.dashQueued = false;
+    input.dashHeld = false;
+    input.attackQueued = false;
+    input.skillQueued = false;
+    player.vel.set(0, 0, 0);
+
+    setGameplayUIVisible(false);
+    hideBossHUD();
+    document.getElementById('boss-intro-card')?.classList.remove('visible');
+    document.getElementById('rematch-btn')?.classList.remove('visible');
+    document.getElementById('victory-banner')?.classList.remove('visible');
+    document.body.classList.add('boss-cutscene-active');
+    document.getElementById('cutscene-skip-btn')?.classList.add('visible');
+
+    audio.playSlowMoFinisher();
+    vfx.triggerShake(0.45);
+
+    if (bossId === 'kurogane') {
+      bossDeath.bossBasePos.set(SHRINE_ARENA.x, SHRINE_ARENA.plateauY, SHRINE_ARENA.z);
+      kurogane.pos.copy(bossDeath.bossBasePos);
+      kurogane.group.position.copy(kurogane.pos);
+      kurogane.group.visible = true;
+      kurogane.yaw = Math.atan2(player.pos.x - kurogane.pos.x, player.pos.z - kurogane.pos.z);
+      kurogane.group.rotation.y = kurogane.yaw;
+      player.yaw = Math.atan2(kurogane.pos.x - player.pos.x, kurogane.pos.z - player.pos.z);
+      player.rig.group.rotation.y = player.yaw;
+      vfx.spawnBurst(new THREE.Vector3(kurogane.pos.x, kurogane.pos.y + 2.0, kurogane.pos.z), 0xf43f5e, 24, 3.2);
+    } else if (bossId === 'mizuchi') {
+      world.monsoonRain.visible = false;
+      bossDeath.bossBasePos.set(WATER_ARENA.x, WATER_ARENA.waterY + 1.6, WATER_ARENA.z);
+      mizuchi.pos.copy(bossDeath.bossBasePos);
+      mizuchi.group.position.copy(mizuchi.pos);
+      mizuchi.group.visible = true;
+      mizuchi.yaw = Math.atan2(player.pos.x - mizuchi.pos.x, player.pos.z - mizuchi.pos.z);
+      mizuchi.group.rotation.y = mizuchi.yaw;
+      player.yaw = Math.atan2(mizuchi.pos.x - player.pos.x, mizuchi.pos.z - player.pos.z);
+      player.rig.group.rotation.y = player.yaw;
+      vfx.spawnWaterRipple(WATER_ARENA.x, WATER_ARENA.waterY, WATER_ARENA.z, 7.2);
+      vfx.spawnBurst(new THREE.Vector3(mizuchi.pos.x, mizuchi.pos.y + 2.0, mizuchi.pos.z), 0x38bdf8, 24, 3.4);
+    } else {
+      bossDeath.bossBasePos.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 3.2, ECLIPSE_ARENA.z);
+      vaelor.pos.copy(bossDeath.bossBasePos);
+      vaelor.group.position.copy(vaelor.pos);
+      vaelor.group.scale.setScalar(1);
+      vaelor.group.visible = true;
+      vaelor.yaw = Math.atan2(player.pos.x - vaelor.pos.x, player.pos.z - vaelor.pos.z);
+      vaelor.group.rotation.y = vaelor.yaw;
+      player.yaw = Math.atan2(vaelor.pos.x - player.pos.x, vaelor.pos.z - player.pos.z);
+      player.rig.group.rotation.y = player.yaw;
+
+      // Pre-build Vaelor's Supernova Implosion Core + Twin Celestial Shockwave Rings + Flash Dome
+      const vfxGroup = new THREE.Group();
+      vfxGroup.position.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 5.6, ECLIPSE_ARENA.z);
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(1.6, 20, 20), coreMat);
+      coreMesh.visible = false;
+      vfxGroup.add(coreMesh);
+
+      const flashMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const flashMesh = new THREE.Mesh(new THREE.SphereGeometry(2.4, 24, 24), flashMat);
+      flashMesh.visible = false;
+      vfxGroup.add(flashMesh);
+
+      const ring1Mat = new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ring1 = new THREE.Mesh(new THREE.RingGeometry(0.78, 1.0, 56), ring1Mat);
+      ring1.rotation.x = -Math.PI * 0.5;
+      ring1.visible = false;
+      vfxGroup.add(ring1);
+
+      const ring2Mat = new THREE.MeshBasicMaterial({
+        color: 0xe879f9,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ring2 = new THREE.Mesh(new THREE.RingGeometry(0.84, 1.0, 56), ring2Mat);
+      ring2.rotation.set(0.45, 0.35, 0);
+      ring2.visible = false;
+      vfxGroup.add(ring2);
+
+      scene.add(vfxGroup);
+      bossDeath.vfxGroup = vfxGroup;
+      bossDeath.supernovaCore = coreMesh;
+      bossDeath.supernovaFlash = flashMesh;
+      bossDeath.supernovaRing1 = ring1;
+      bossDeath.supernovaRing2 = ring2;
+
+      vfx.spawnBurst(new THREE.Vector3(vaelor.pos.x, vaelor.pos.y + 2.4, vaelor.pos.z), 0xe879f9, 30, 4.2);
+      vfx.spawnBurst(new THREE.Vector3(vaelor.pos.x, vaelor.pos.y + 2.4, vaelor.pos.z), 0xfef08a, 22, 3.6);
+    }
+
+    camera.fov = 48;
+    camera.updateProjectionMatrix();
+  };
+
+  const spawnDeathDissolveShards = (bossId: BossId) => {
+    const cx = bossDeath.bossBasePos.x;
+    const cy = bossDeath.bossBasePos.y + 1.8;
+    const cz = bossDeath.bossBasePos.z;
+
+    if (bossId === 'kurogane') {
+      for (let i = 0; i < 32; i++) {
+        const ang = (i / 32) * Math.PI * 2 + Math.random() * 0.4;
+        const r = 0.4 + Math.random() * 1.9;
+        const isPetal = i % 2 === 0;
+        const geo = isPetal
+          ? new THREE.OctahedronGeometry(0.22 + Math.random() * 0.18, 0)
+          : new THREE.BoxGeometry(0.16, 0.42, 0.08);
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 5 === 0 ? 0xfde047 : isPetal ? 0xfb7185 : 0xf43f5e,
+          transparent: true,
+          opacity: 0.94,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(cx + Math.cos(ang) * r, cy + (Math.random() - 0.5) * 2.2, cz + Math.sin(ang) * r);
+        mesh.scale.set(1.2, 0.35, 1.5);
+        scene.add(mesh);
+        bossDeath.shards.push({
+          mesh,
+          vel: new THREE.Vector3(
+            Math.cos(ang) * (1.8 + Math.random() * 2.4),
+            3.6 + Math.random() * 4.2,
+            Math.sin(ang) * (1.8 + Math.random() * 2.4),
+          ),
+          rotVel: new THREE.Vector3(
+            (Math.random() - 0.5) * 7,
+            (Math.random() - 0.5) * 7,
+            (Math.random() - 0.5) * 7,
+          ),
+          life: 0,
+          maxLife: 2.1 + Math.random() * 0.8,
+        });
+      }
+    } else if (bossId === 'mizuchi') {
+      for (let i = 0; i < 32; i++) {
+        const ang = (i / 32) * Math.PI * 2;
+        const r = 0.8 + Math.random() * 2.4;
+        const geo = new THREE.OctahedronGeometry(0.24 + Math.random() * 0.2, 0);
+        const mat = new THREE.MeshBasicMaterial({
+          color: i % 4 === 0 ? 0xe0f2fe : i % 2 === 0 ? 0x38bdf8 : 0x5eead4,
+          transparent: true,
+          opacity: 0.92,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(cx + Math.cos(ang) * r, WATER_ARENA.waterY + 1.2 + Math.random() * 4.5, cz + Math.sin(ang) * r);
+        scene.add(mesh);
+        bossDeath.shards.push({
+          mesh,
+          vel: new THREE.Vector3(0, 4.2 + Math.random() * 3.8, 0),
+          rotVel: new THREE.Vector3((Math.random() - 0.5) * 5, 4.5, (Math.random() - 0.5) * 5),
+          life: 0,
+          maxLife: 2.2 + Math.random() * 0.7,
+          swirlAngle: ang,
+          swirlRadius: r,
+        });
+      }
+    } else {
+      // Vaelor: 48 radiant starlight feathers & eclipse crystal shards exploding outward!
+      const sy = ECLIPSE_ARENA.floorY + 5.6;
+      for (let i = 0; i < 48; i++) {
+        const az = (i / 48) * Math.PI * 2 + (Math.random() - 0.5) * 0.3;
+        const el = -0.35 + Math.random() * 1.45;
+        const nx = Math.cos(az) * Math.cos(el);
+        const ny = Math.sin(el);
+        const nz = Math.sin(az) * Math.cos(el);
+        const geo = new THREE.OctahedronGeometry(0.35 + Math.random() * 0.42, 0);
+        const col = i % 3 === 0 ? 0xfef08a : i % 3 === 1 ? 0xe879f9 : 0xffffff;
+        const mat = new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: 0.96,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(cx + nx * 1.2, sy + ny * 1.2, cz + nz * 1.2);
+        mesh.scale.set(0.55, 1.9 + Math.random() * 1.1, 0.35);
+        scene.add(mesh);
+        const spd = 12 + Math.random() * 18;
+        bossDeath.shards.push({
+          mesh,
+          vel: new THREE.Vector3(nx * spd, ny * spd + 4.5, nz * spd),
+          rotVel: new THREE.Vector3(
+            (Math.random() - 0.5) * 9,
+            (Math.random() - 0.5) * 9,
+            (Math.random() - 0.5) * 9,
+          ),
+          life: 0,
+          maxLife: 2.4 + Math.random() * 1.0,
+        });
+      }
+    }
+  };
+
+  const finishBossDeathCutscene = () => {
+    if (!bossDeath.active || !bossDeath.bossId) return;
+    const bossId = bossDeath.bossId;
+    const shouldChainSeal = bossDeath.pendingSealChain;
+    const beamAlreadySpawned = bossDeath.beamSpawned;
+
+    bossDeath.active = false;
+    bossDeath.bossId = null;
+    bossDeath.pendingSealChain = false;
+    cleanupBossDeathVisuals();
+
+    // Guarantee boss hidden & body pose cleanly reset even if skipped early
+    if (bossId === 'kurogane') {
+      kurogane.group.visible = false;
+      kurogane.bodyGroup.position.set(0, 0, 0);
+      kurogane.bodyGroup.rotation.set(0, 0, 0);
+      if (!beamAlreadySpawned) {
+        world.spawnSkyBeam(SHRINE_ARENA.x, SHRINE_ARENA.plateauY, SHRINE_ARENA.z, 0xf43f5e);
+      }
+    } else if (bossId === 'mizuchi') {
+      mizuchi.group.visible = false;
+      mizuchi.bodyGroup.position.set(0, 0, 0);
+      mizuchi.bodyGroup.rotation.set(0, 0, 0);
+      world.monsoonRain.visible = false;
+      if (!beamAlreadySpawned) {
+        world.spawnSkyBeam(WATER_ARENA.x, WATER_ARENA.waterY, WATER_ARENA.z, 0x38bdf8);
+      }
+    } else {
+      vaelor.group.visible = false;
+      vaelor.group.scale.setScalar(1);
+      vaelor.bodyGroup.position.set(0, 0, 0);
+      vaelor.bodyGroup.rotation.set(0, 0, 0);
+      if (!beamAlreadySpawned) {
+        world.spawnSkyBeam(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY, ECLIPSE_ARENA.z, 0xc084fc);
+      }
+      storyState.worldRestored = true;
+      world.goldenFireflies.visible = true;
+    }
+
+    document.body.classList.remove('boss-cutscene-active');
+    document.getElementById('cutscene-skip-btn')?.classList.remove('visible');
+
+    // Epic Vaelor Supernova bridges seamlessly into the Grand Restoration Monolith Flight!
+    if (bossId === 'vaelor') {
+      document.getElementById('victory-banner')?.classList.remove('visible');
+      camera.fov = CONFIG.BASE_FOV;
+      camera.updateProjectionMatrix();
+
+      storyState.endingMode = 'CUTSCENE';
+      storyState.endingTimer = 6.5;
+      storyState.cutsceneStartCam.copy(camera.position);
+      const py = getTerrainHeight(0, 7.5);
+      player.pos.set(0, py, 7.5);
+      player.yaw = Math.PI;
+      player.rig.group.position.copy(player.pos);
+      player.rig.group.rotation.y = player.yaw;
+      audio.playRestorationSwell();
+      audio.setMusicTrack('ending');
+      return;
+    }
+
+    // If 2nd shard just dropped, immediately launch the Monolith Light Beam -> Barrier Shatter cutscene!
+    if (shouldChainSeal) {
+      document.getElementById('victory-banner')?.classList.remove('visible');
+      startSealShatterCutscene();
+      return;
+    }
+
+    // Normal post-boss return to exploration
+    setGameplayUIVisible(true);
+    camera.fov = CONFIG.BASE_FOV;
+    camera.updateProjectionMatrix();
+    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    audio.setMusicTrack('explore');
+
+    if (victoryBannerTimeout !== null) window.clearTimeout(victoryBannerTimeout);
+    victoryBannerTimeout = window.setTimeout(() => {
+      document.getElementById('victory-banner')?.classList.remove('visible');
+    }, 2400);
+  };
+
+  const showEndingCard = () => {
+    storyState.endingMode = 'CARD';
+    const elapsedSec = Math.max(1, Math.floor((performance.now() - storyState.startTime) / 1000));
+    const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+    const secs = String(elapsedSec % 60).padStart(2, '0');
+    const timeEl = document.getElementById('stat-time');
+    const bossesEl = document.getElementById('stat-bosses');
+    const dmgEl = document.getElementById('stat-damage');
+    const rankEl = document.getElementById('stat-rank');
+    if (timeEl) timeEl.textContent = `${mins}:${secs}`;
+    if (bossesEl) bossesEl.textContent = '3 / 3';
+    if (dmgEl) dmgEl.textContent = `${Math.round(storyState.damageTaken)}`;
+
+    if (rankEl) {
+      if (elapsedSec < 360 && storyState.damageTaken < 140) {
+        rankEl.textContent = 'S';
+        rankEl.className = 'stat-val rank-s';
+      } else if (elapsedSec < 600 && storyState.damageTaken < 280) {
+        rankEl.textContent = 'A';
+        rankEl.className = 'stat-val rank-a';
+      } else {
+        rankEl.textContent = 'B';
+        rankEl.className = 'stat-val rank-b';
+      }
+    }
+
+    document.getElementById('ending-overlay')?.classList.add('visible');
+  };
+
+  const damageBoss = (bossObj: BaseBoss | null, amount: number, isCrit = false) => {
+    if (!bossObj || bossObj.dead || !bossObj.engaged) return;
+
+    let effectiveAmount = amount;
+    let effectiveCrit = isCrit;
+
+    // Kurogane Samurai Parry / Shield-Deflect & Guard-Break mechanic
+    if (bossObj.id === 'kurogane') {
+      const parryResult = tryKuroganeParry(kurogane, isCrit, getBossContext());
+      if (parryResult === 'parried') {
+        // Subtle metallic clash recoil pushes the hero slightly back on blade deflect
+        const rx = player.pos.x - kurogane.pos.x;
+        const rz = player.pos.z - kurogane.pos.z;
+        const rd = Math.hypot(rx, rz) || 1;
+        player.pos.x += (rx / rd) * 0.72;
+        player.pos.z += (rz / rd) * 0.72;
+        return;
+      }
+      if (parryResult === 'guard_break') {
+        effectiveAmount = Math.round(amount * 1.25);
+        effectiveCrit = true;
+      }
+    }
+
+    bossObj.hp = Math.max(0, bossObj.hp - effectiveAmount);
+    bossObj.hitFlashTimer = 0.12;
+    audio.playHitImpact(effectiveCrit);
+    vfx.spawnBurst(bossObj.pos, effectiveCrit ? 0xfde047 : 0x38bdf8, effectiveCrit ? 14 : 8, 1.8);
+    vfx.spawnDamageNumber(bossObj.pos, effectiveAmount, effectiveCrit ? 'crit' : 'normal');
+    if (effectiveCrit) {
+      vfx.hitStopTimer = 0.045;
+      vfx.triggerShake(0.24);
+    }
+    updateBossHPUI(bossObj);
+
+    if (bossObj.phase === 1 && bossObj.hp > 0 && bossObj.hp <= bossObj.maxHp * 0.5) {
+      bossObj.phase = 2;
+      const badge = document.getElementById('boss-phase-badge');
+      badge?.classList.add('enraged');
+      vfx.triggerShake(0.42);
+      if (bossObj.id === 'kurogane') {
+        audio.playBossRoar();
+        vfx.spawnBurst(bossObj.pos, 0xf43f5e, 24, 3.2);
+        if (badge) badge.textContent = 'PHASE II · ENRAGED';
+      } else if (bossObj.id === 'mizuchi') {
+        audio.playGeyserBlast();
+        vfx.spawnBurst(bossObj.pos, 0x38bdf8, 24, 3.2);
+        if (badge) badge.textContent = 'PHASE II · MONSOON';
+        world.monsoonRain.visible = true;
+      } else {
+        audio.playBossRoar();
+        vfx.spawnBurst(bossObj.pos, 0xe879f9, 28, 3.6);
+        if (badge) badge.textContent = 'PHASE II · CONVERGENCE';
+      }
+    }
+
+    if (bossObj.hp <= 0) {
+      bossObj.dead = true;
+      bossObj.engaged = false;
+      if (bossObj.id === 'kurogane') clearKuroganeHazards(scene, kurogane);
+      else if (bossObj.id === 'mizuchi') clearMizuchiHazards(scene, mizuchi, world.monsoonRain);
+      else clearVaelorHazards(scene, vaelor);
+
+      hideBossHUD();
+
+      if (bossObj.id === 'kurogane' && !storyState.shards.ember) {
+        storyState.shards.ember = true;
+      } else if (bossObj.id === 'mizuchi' && !storyState.shards.tide) {
+        storyState.shards.tide = true;
+      } else if (bossObj.id === 'vaelor' && !storyState.shards.eclipse) {
+        storyState.shards.eclipse = true;
+      }
+      updateShardHUD();
+
+      let shouldChainSeal = false;
+      if (!storyState.sealBroken && storyState.shards.ember && storyState.shards.tide) {
+        storyState.sealBroken = true;
+        shouldChainSeal = true;
+      }
+
+      // Launch bespoke cinematic boss death cutscene (chains into Seal Shatter or Grand Restoration!)
+      startBossDeathCutscene(bossObj.id, shouldChainSeal);
+    }
+  };
+
+  // =========================================================================
+  // 4. CAMERA & INPUT CONTROLS
+  // =========================================================================
+  const camState = {
+    yaw: 0,
+    pitch: 0.26,
+    distance: 9.0,
+    currentDist: 9.0,
+    target: new THREE.Vector3(),
+  };
+
+  const input = {
+    joyX: 0,
+    joyY: 0,
+    joyActive: false,
+    joyTouchId: null as number | null,
+    camTouchId: null as number | null,
+    camLastX: 0,
+    camLastY: 0,
+    keys: {} as Record<string, boolean>,
+    jumpQueued: false,
+    dashQueued: false,
+    dashHeld: false,
+    attackQueued: false,
+    skillQueued: false,
+  };
+
+  const respawnPlayer = () => {
+    player.dead = false;
+    player.hp = player.maxHp;
+    player.stamina = 100;
+    player.pos.set(0, getWalkableHeight(0, 6.5), 6.5);
+    player.vel.set(0, 0, 0);
+    player.yaw = Math.PI;
+    camState.yaw = 0;
+    document.getElementById('defeat-overlay')?.classList.remove('visible');
+    updatePlayerHPUI();
+    const ctx = getBossContext();
+    if (kurogane.engaged) resetKurogane(kurogane, ctx);
+    if (mizuchi.engaged) resetMizuchi(mizuchi, ctx);
+    if (vaelor.engaged) resetVaelor(vaelor, ctx);
+  };
+
+  const continueExploringRestoredWorld = () => {
+    storyState.endingMode = 'NONE';
+    document.getElementById('ending-overlay')?.classList.remove('visible');
+    const hud = document.getElementById('hud');
+    const joy = document.getElementById('joystick-zone');
+    const cluster = document.getElementById('combat-cluster');
+    if (hud) hud.style.opacity = '1';
+    if (joy) joy.style.display = 'flex';
+    if (cluster) cluster.style.display = 'block';
+    audio.setMusicTrack('explore');
+  };
+
+  const resetFullGameRun = () => {
+    document.getElementById('ending-overlay')?.classList.remove('visible');
+    const hud = document.getElementById('hud');
+    const joy = document.getElementById('joystick-zone');
+    const cluster = document.getElementById('combat-cluster');
+    if (hud) hud.style.opacity = '1';
+    if (joy) joy.style.display = 'flex';
+    if (cluster) cluster.style.display = 'block';
+
+    storyState.startTime = performance.now();
+    storyState.damageTaken = 0;
+    storyState.shards = { ember: false, tide: false, eclipse: false };
+    storyState.sealBroken = false;
+    storyState.worldRestored = false;
+    storyState.endingMode = 'NONE';
+    updateShardHUD();
+
+    cleanupSealCutsceneVisuals();
+    cleanupBossDeathVisuals();
+    closeNpcDialogue();
+    sealCutscene.active = false;
+    sealCutscene.pendingDelay = 0;
+    bossDeath.active = false;
+    bossDeath.bossId = null;
+    bossDeath.pendingSealChain = false;
+    document.getElementById('victory-banner')?.classList.remove('visible');
+    document.getElementById('interact-prompt-btn')?.classList.remove('visible');
+
+    world.skyBeams.forEach((b) => scene.remove(b));
+    world.skyBeams.length = 0;
+    world.eclipseBarrierMesh.visible = true;
+    world.goldenFireflies.visible = false;
+
+    rematchKurogane();
+    rematchMizuchi();
+    clearVaelorHazards(scene, vaelor);
+    vaelor.dead = false;
+    vaelor.hp = vaelor.maxHp;
+    vaelor.phase = 1;
+    vaelor.pos.copy(vaelor.homePos);
+    vaelor.yaw = vaelor.homeYaw;
+    vaelor.group.position.copy(vaelor.homePos);
+    vaelor.group.rotation.y = vaelor.homeYaw;
+    vaelor.group.scale.setScalar(1);
+    vaelor.bodyGroup.position.set(0, 0, 0);
+    vaelor.bodyGroup.rotation.set(0, 0, 0);
+    vaelor.group.visible = true;
+    vaelor.state = 'IDLE';
+    vaelor.engaged = false;
+    bossIntro.played.kurogane = false;
+    bossIntro.played.mizuchi = false;
+    bossIntro.played.vaelor = false;
+
+    respawnPlayer();
+    audio.setMusicTrack('explore');
+    startOpeningIntro();
+  };
+
+  const performPlayerAttack = () => {
+    if (player.dead || player.attackTimer > 0.14) return;
+    if (player.comboWindow > 0 && player.comboStep < 3) player.comboStep++;
+    else player.comboStep = 1;
+
+    const active = getActiveBoss();
+    if (active) {
+      const dx = active.pos.x - player.pos.x;
+      const dz = active.pos.z - player.pos.z;
+      if (Math.hypot(dx, dz) < 8.2) player.yaw = Math.atan2(dx, dz);
+    }
+
+    const step = player.comboStep;
+    const duration = step === 3 ? 0.52 : 0.36;
+    player.attackKind = 'combo';
+    player.attackDuration = duration;
+    player.attackTimer = duration;
+    player.comboWindow = 0.85;
+    player.attackVfxFired = false;
+    player.attackHitDone = false;
+  };
+
+  const performPlayerSkill = () => {
+    if (player.dead || player.skillCooldown > 0) return;
+    player.skillCooldown = CONFIG.SKILL_COOLDOWN;
+    player.attackKind = 'skill';
+    player.attackDuration = 0.48;
+    player.attackTimer = 0.48;
+    player.comboStep = 3;
+    player.comboWindow = 0.85;
+    player.attackVfxFired = false;
+    player.attackHitDone = true; // Skill damage is handled by the launched Aether Wave projectile
+
+    const active = getActiveBoss();
+    if (active) {
+      const dx = active.pos.x - player.pos.x;
+      const dz = active.pos.z - player.pos.z;
+      if (Math.hypot(dx, dz) < 18.0) player.yaw = Math.atan2(dx, dz);
+    }
+  };
+
+  // Bind all event listeners cleanly with teardown support
+  const cleanups: (() => void)[] = [];
+  const listen = <K extends keyof WindowEventMap>(
+    target: Window | HTMLElement,
+    type: K,
+    handler: (ev: Event) => void,
+    options?: AddEventListenerOptions,
+  ) => {
+    target.addEventListener(type, handler, options);
+    cleanups.push(() => target.removeEventListener(type, handler, options));
+  };
+
+  const joyZone = document.getElementById('joystick-zone')!;
+  const joyKnob = document.getElementById('joystick-knob')!;
+  const btnJump = document.getElementById('btn-jump')!;
+  const btnDash = document.getElementById('btn-dash')!;
+  const btnAttack = document.getElementById('btn-attack')!;
+  const btnSkill = document.getElementById('btn-skill')!;
+  const maxJoyRadius = 36;
+
+  const unlockAudio = () => {
+    audio.init();
+    if (audio.ctx && audio.ctx.state === 'suspended') audio.ctx.resume();
+  };
+  listen(window, 'touchstart', unlockAudio, { once: true });
+  listen(window, 'mousedown', unlockAudio, { once: true });
+  listen(window, 'keydown', unlockAudio, { once: true });
+
+  const updateJoystick = (clientX: number, clientY: number) => {
+    const rect = joyZone.getBoundingClientRect();
+    let dx = clientX - (rect.left + rect.width / 2);
+    let dy = clientY - (rect.top + rect.height / 2);
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxJoyRadius) {
+      dx = (dx / dist) * maxJoyRadius;
+      dy = (dy / dist) * maxJoyRadius;
+    }
+    joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    input.joyX = dx / maxJoyRadius;
+    input.joyY = dy / maxJoyRadius;
+  };
+
+  const resetJoystick = () => {
+    input.joyActive = false;
+    input.joyTouchId = null;
+    input.joyX = 0;
+    input.joyY = 0;
+    joyKnob.style.transform = 'translate(0px, 0px)';
+  };
+
+  listen(
+    joyZone,
+    'touchstart',
+    (ev) => {
+      const e = ev as TouchEvent;
+      e.stopPropagation();
+      e.preventDefault();
+      unlockAudio();
+      if (input.joyTouchId === null && e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        input.joyTouchId = t.identifier;
+        input.joyActive = true;
+        updateJoystick(t.clientX, t.clientY);
+      }
+    },
+    { passive: false },
+  );
+
+  listen(
+    canvas,
+    'touchstart',
+    (ev) => {
+      const e = ev as TouchEvent;
+      e.preventDefault();
+      unlockAudio();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (input.camTouchId === null && t.identifier !== input.joyTouchId) {
+          input.camTouchId = t.identifier;
+          input.camLastX = t.clientX;
+          input.camLastY = t.clientY;
+        }
+      }
+    },
+    { passive: false },
+  );
+
+  listen(
+    window,
+    'touchmove',
+    (ev) => {
+      const e = ev as TouchEvent;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier === input.joyTouchId) {
+          e.preventDefault();
+          updateJoystick(t.clientX, t.clientY);
+        } else if (t.identifier === input.camTouchId) {
+          e.preventDefault();
+          const dx = t.clientX - input.camLastX;
+          const dy = t.clientY - input.camLastY;
+          input.camLastX = t.clientX;
+          input.camLastY = t.clientY;
+          camState.yaw -= dx * 0.0068;
+          camState.pitch = clamp(camState.pitch + dy * 0.0058, -0.55, 1.25);
+        }
+      }
+    },
+    { passive: false },
+  );
+
+  const endTouch = (ev: Event) => {
+    const e = ev as TouchEvent;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === input.joyTouchId) resetJoystick();
+      if (t.identifier === input.camTouchId) input.camTouchId = null;
+    }
+  };
+  listen(window, 'touchend', endTouch);
+  listen(window, 'touchcancel', endTouch);
+
+  const bindCombatBtn = (el: HTMLElement, onDown: () => void, onUp?: () => void) => {
+    listen(
+      el,
+      'touchstart',
+      (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        unlockAudio();
+        el.classList.add('active');
+        onDown();
+      },
+      { passive: false },
+    );
+    listen(el, 'touchend', (e) => {
+      e.stopPropagation();
+      el.classList.remove('active');
+      if (onUp) onUp();
+    });
+    listen(el, 'mousedown', (e) => {
+      e.stopPropagation();
+      unlockAudio();
+      el.classList.add('active');
+      onDown();
+    });
+  };
+
+  bindCombatBtn(btnJump, () => {
+    input.jumpQueued = true;
+  });
+  bindCombatBtn(
+    btnDash,
+    () => {
+      input.dashQueued = true;
+      input.dashHeld = true;
+    },
+    () => {
+      input.dashHeld = false;
+    },
+  );
+  bindCombatBtn(btnAttack, () => {
+    input.attackQueued = true;
+  });
+  bindCombatBtn(btnSkill, () => {
+    input.skillQueued = true;
+  });
+
+  let mouseDragging = false;
+  let mouseMoved = false;
+  let mouseLastX = 0;
+  let mouseLastY = 0;
+
+  listen(canvas, 'mousedown', (ev) => {
+    const e = ev as MouseEvent;
+    mouseDragging = true;
+    mouseMoved = false;
+    mouseLastX = e.clientX;
+    mouseLastY = e.clientY;
+  });
+
+  listen(window, 'mousemove', (ev) => {
+    if (!mouseDragging) return;
+    const e = ev as MouseEvent;
+    const dx = e.clientX - mouseLastX;
+    const dy = e.clientY - mouseLastY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) mouseMoved = true;
+    mouseLastX = e.clientX;
+    mouseLastY = e.clientY;
+    camState.yaw -= dx * 0.0055;
+    camState.pitch = clamp(camState.pitch + dy * 0.0052, -0.55, 1.25);
+  });
+
+  listen(window, 'mouseup', (ev) => {
+    const e = ev as MouseEvent;
+    btnJump.classList.remove('active');
+    btnDash.classList.remove('active');
+    btnAttack.classList.remove('active');
+    btnSkill.classList.remove('active');
+    input.dashHeld = false;
+    if (
+      mouseDragging &&
+      !mouseMoved &&
+      e.target === canvas &&
+      !openingIntro.active &&
+      !bossIntro.active &&
+      !bossDeath.active &&
+      !sealCutscene.active &&
+      !npcDialogue.active
+    ) {
+      input.attackQueued = true;
+    }
+    mouseDragging = false;
+  });
+
+  listen(
+    canvas,
+    'wheel',
+    (ev) => {
+      const e = ev as WheelEvent;
+      camState.distance = clamp(camState.distance + e.deltaY * 0.006, 4.5, 16.0);
+    },
+    { passive: true },
+  );
+
+  listen(window, 'keydown', (ev) => {
+    const e = ev as KeyboardEvent;
+    if (e.repeat) return;
+    if (openingIntro.active) {
+      if (openingIntro.timer > 0.4 && (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space')) {
+        finishOpeningIntro();
+      }
+      return;
+    }
+    if (bossDeath.active) {
+      if (bossDeath.timer > 0.45 && (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space')) {
+        finishBossDeathCutscene();
+      }
+      return;
+    }
+    if (sealCutscene.active) {
+      if (sealCutscene.timer > 0.4 && (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space')) {
+        finishSealShatterCutscene();
+      }
+      return;
+    }
+    if (bossIntro.active) {
+      if (bossIntro.timer > 0.35 && (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space')) {
+        finishBossIntro();
+      }
+      return;
+    }
+    if (npcDialogue.active) {
+      if (e.code === 'Escape') {
+        closeNpcDialogue();
+        return;
+      }
+      if (e.code === 'KeyF' || e.code === 'Enter' || e.code === 'Space') {
+        triggerVillageInteract();
+        return;
+      }
+    }
+    input.keys[e.code] = true;
+    if (e.code === 'KeyF') {
+      triggerVillageInteract();
+      return;
+    }
+    if (e.code === 'Space') input.jumpQueued = true;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      input.dashQueued = true;
+      input.dashHeld = true;
+    }
+    if (e.code === 'KeyJ') input.attackQueued = true;
+    if (e.code === 'KeyK' || e.code === 'KeyQ' || e.code === 'KeyE') input.skillQueued = true;
+  });
+
+  listen(window, 'keyup', (ev) => {
+    const e = ev as KeyboardEvent;
+    input.keys[e.code] = false;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') input.dashHeld = false;
+  });
+
+  listen(window, 'blur', () => {
+    input.keys = {};
+    input.dashHeld = false;
+    mouseDragging = false;
+    resetJoystick();
+  });
+
+  const timeToggle = document.getElementById('time-toggle');
+  if (timeToggle) {
+    listen(timeToggle, 'click', (e) => {
+      e.stopPropagation();
+      isSunset = !isSunset;
+      timeToggle.textContent = isSunset ? '🌇' : '☀️';
+    });
+  }
+
+  const soundToggle = document.getElementById('sound-toggle');
+  if (soundToggle) {
+    listen(soundToggle, 'click', (e) => {
+      e.stopPropagation();
+      unlockAudio();
+      soundToggle.textContent = audio.toggle() ? '🔊' : '🔇';
+    });
+  }
+
+  const respawnBtn = document.getElementById('respawn-btn');
+  if (respawnBtn) listen(respawnBtn, 'click', respawnPlayer);
+  const continueBtn = document.getElementById('btn-continue-explore');
+  if (continueBtn) listen(continueBtn, 'click', continueExploringRestoredWorld);
+  const playAgainBtn = document.getElementById('btn-play-again');
+  if (playAgainBtn) listen(playAgainBtn, 'click', resetFullGameRun);
+  const skipCutsceneBtn = document.getElementById('cutscene-skip-btn');
+  if (skipCutsceneBtn) {
+    listen(skipCutsceneBtn, 'click', (e) => {
+      e.stopPropagation();
+      if (openingIntro.active) finishOpeningIntro();
+      else if (bossDeath.active) finishBossDeathCutscene();
+      else if (sealCutscene.active) finishSealShatterCutscene();
+      else if (bossIntro.active) finishBossIntro();
+    });
+  }
+
+  const interactPromptBtn = document.getElementById('interact-prompt-btn');
+  const interactPromptLabel = document.getElementById('interact-prompt-label');
+  if (interactPromptBtn) {
+    listen(interactPromptBtn, 'click', (e) => {
+      e.stopPropagation();
+      unlockAudio();
+      triggerVillageInteract();
+    });
+  }
+
+  const rpgDialogueBoxClickEl = document.getElementById('rpg-dialogue-box');
+  if (rpgDialogueBoxClickEl) {
+    listen(rpgDialogueBoxClickEl, 'click', (e) => {
+      if (!npcDialogue.active) return;
+      e.stopPropagation();
+      unlockAudio();
+      triggerVillageInteract();
+    });
+  }
+
+  const rematchBtn = document.getElementById('rematch-btn');
+  if (rematchBtn) {
+    listen(rematchBtn, 'click', () => {
+      if (kurogane.dead && Math.hypot(player.pos.x - SHRINE_ARENA.x, player.pos.z - SHRINE_ARENA.z) < 20) {
+        rematchKurogane();
+      } else if (mizuchi.dead && Math.hypot(player.pos.x - WATER_ARENA.x, player.pos.z - WATER_ARENA.z) < 20) {
+        rematchMizuchi();
+      }
+    });
+  }
+
+  listen(window, 'resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO),
+    );
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // =========================================================================
+  // 5. UPDATE LOOPS (PLAYER, CAMERA, ATMOSPHERE & MAIN TICK)
+  // =========================================================================
+  const staminaContainerEl = document.getElementById('stamina-container');
+  const staminaFillEl = document.getElementById('stamina-fill');
+  const dashCdEl = document.getElementById('dash-cd-overlay');
+  const skillCdEl = document.getElementById('skill-cd-overlay');
+  const skillCdTextEl = document.getElementById('skill-cd-text');
+
+  // Pre-allocated scratch vectors/colors to avoid GC churn inside render loop
+  const _lookTarget = new THREE.Vector3();
+  const _endCamPos = new THREE.Vector3();
+  const _cutCamA = new THREE.Vector3();
+  const _cutCamB = new THREE.Vector3();
+  const _cutLook = new THREE.Vector3();
+  const _baseZ = new THREE.Color();
+  const _baseH = new THREE.Color();
+  const _baseS = new THREE.Color();
+  const _baseF = new THREE.Color();
+  const _baseHS = new THREE.Color();
+  const _baseHG = new THREE.Color();
+  const _baseDC = new THREE.Color();
+  const _baseSD = new THREE.Vector3();
+  const _baseMN = new THREE.Color();
+  const _baseMF = new THREE.Color();
+
+  const rpgDialogueBoxEl = document.getElementById('rpg-dialogue-box');
+  const rpgDialogueTextEl = document.getElementById('rpg-dialogue-text');
+  const rpgDialogueFillEl = document.getElementById('rpg-dialogue-progress-fill');
+
+  function updateOpeningIntro(dt: number, elapsed: number) {
+    if (!openingIntro.active) return;
+    openingIntro.timer += dt;
+    const t = openingIntro.timer;
+    const dur = openingIntro.duration;
+    const plazaY = getWalkableHeight(0, 6.5);
+    const monoY = getTerrainHeight(0, 0) + 4.4;
+    const rig = player.rig;
+
+    const smooth = (x: number) => {
+      const c = clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+
+    // Show dialogue overlay smoothly after initial sky descent establishes the valley
+    if (!openingIntro.boxShown && t > 0.55) {
+      openingIntro.boxShown = true;
+      rpgDialogueBoxEl?.classList.add('visible');
+    }
+    if (t > dur - 0.85) {
+      rpgDialogueBoxEl?.classList.remove('visible');
+    }
+
+    // Determine active RPG dialogue beat & drive typewriter + progress bar
+    let beatIdx = OPENING_BEATS.length - 1;
+    for (let i = 0; i < OPENING_BEATS.length; i++) {
+      if (t >= OPENING_BEATS[i].start && t < OPENING_BEATS[i].end) {
+        beatIdx = i;
+        break;
+      }
+    }
+    const beat = OPENING_BEATS[beatIdx];
+    const beatLocalT = Math.max(0, t - beat.start);
+    const beatSpan = Math.max(0.1, beat.end - beat.start);
+    const beatProgress = clamp(beatLocalT / beatSpan, 0, 1);
+
+    if (openingIntro.currentBeat !== beatIdx) {
+      openingIntro.currentBeat = beatIdx;
+      openingIntro.typedChars = 0;
+      openingIntro.lastTickChar = -1;
+      if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = '';
+    }
+
+    const typeRate = beatIdx === 3 ? 28 : 36;
+    const targetChars = Math.min(beat.line.length, Math.floor(beatLocalT * typeRate));
+    if (targetChars !== openingIntro.typedChars) {
+      openingIntro.typedChars = targetChars;
+      if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = beat.line.slice(0, targetChars);
+      const ch = beat.line[targetChars - 1];
+      if (ch && ch !== ' ' && targetChars - openingIntro.lastTickChar >= 3) {
+        openingIntro.lastTickChar = targetChars;
+        audio.playDialogueTick();
+      }
+    }
+    if (rpgDialogueFillEl) {
+      rpgDialogueFillEl.style.transform = `scaleX(${beatProgress})`;
+    }
+
+    // Continuous lively scarf & coat breeze
+    for (let i = 0; i < rig.scarfSegments.length; i++) {
+      rig.scarfSegments[i].rotation.x = (i === 0 ? -0.34 : -0.1) + Math.sin(elapsed * 5.2 - i * 0.8) * 0.15;
+      rig.scarfSegments[i].rotation.y = Math.cos(elapsed * 3.1 - i * 0.65) * 0.09;
+    }
+    if (rig.coatTails.length >= 3) {
+      const flutter = Math.sin(elapsed * 4.4) * 0.055;
+      rig.coatTails[0].rotation.x = 0.1 + flutter;
+      rig.coatTails[1].rotation.z = -0.07 - flutter * 0.4;
+      rig.coatTails[2].rotation.z = 0.07 + flutter * 0.4;
+    }
+
+    // Animate distant bosses gently in the background during opening
+    animateKuroganeAmbient(kurogane, elapsed, 0);
+    animateMizuchiAmbient(mizuchi, elapsed);
+    animateVaelorAmbient(vaelor, elapsed, 0);
+
+    // 4-Beat Camera & Hero Awakening Choreography
+    if (t < 4.2) {
+      // Beat 1: Skyward sweep over Crystal Lake descending to Kael kneeling & rising at the plaza
+      const p = smooth(t / 4.2);
+      camera.fov = lerp(52, 46, p);
+      camera.updateProjectionMatrix();
+
+      camera.position.set(
+        lerp(14.0, 3.6, p),
+        lerp(plazaY + 15.0, plazaY + 1.55, p),
+        lerp(28.5, 9.2, p),
+      );
+      _cutLook.set(lerp(0.0, 0.0, p), lerp(plazaY + 3.2, plazaY + 1.38, p), lerp(2.0, 6.4, p));
+
+      // Hero kneeling -> lifting head -> standing tall
+      const riseP = smooth((t - 1.55) / 2.15);
+      rig.bodyGroup.position.y = lerp(-0.42, 0.0, riseP);
+      rig.bodyGroup.rotation.x = lerp(0.24, 0.0, riseP);
+      rig.bodyGroup.rotation.y = 0;
+      rig.headGroup.rotation.x = lerp(0.36, -0.1, riseP);
+      rig.leftLeg.rotation.x = lerp(-0.92, 0.0, riseP);
+      rig.leftShin.rotation.x = lerp(1.38, 0.0, riseP);
+      rig.rightLeg.rotation.x = lerp(0.48, 0.0, riseP);
+      rig.rightShin.rotation.x = lerp(1.18, 0.0, riseP);
+      rig.leftArm.rotation.set(lerp(0.28, -0.06, riseP), 0, 0.08);
+      rig.rightArm.rotation.set(lerp(0.36, 0.14, riseP), 0, -0.08);
+      rig.leftForearm.rotation.x = lerp(-0.48, -0.18, riseP);
+      rig.rightForearm.rotation.x = lerp(-0.45, -0.22, riseP);
+
+      if (!openingIntro.monolithSparkDone && t > 1.0) {
+        openingIntro.monolithSparkDone = true;
+        vfx.spawnBurst(new THREE.Vector3(0, monoY, 0), 0x38bdf8, 16, 2.8);
+      }
+    } else if (t < 8.2) {
+      // Beat 2: Crane around the Fractured Monolith as 3 elemental pulses radiate toward the 3 realms
+      const p = smooth((t - 4.2) / 4.0);
+      camera.fov = lerp(46, 50, p);
+      camera.updateProjectionMatrix();
+
+      camera.position.set(
+        lerp(3.6, -8.2, p),
+        lerp(plazaY + 1.85, plazaY + 6.4, p),
+        lerp(9.2, 10.6, p),
+      );
+      _cutLook.set(0, lerp(plazaY + 2.2, monoY + 0.3, p), lerp(4.2, 0.0, p));
+
+      // Kael gazes up intently at the shattered Monolith
+      rig.bodyGroup.position.y = Math.sin(elapsed * 2.2) * 0.015;
+      rig.bodyGroup.rotation.set(0, 0, 0);
+      rig.headGroup.rotation.x = lerp(-0.1, -0.28, Math.sin(p * Math.PI));
+      rig.leftLeg.rotation.x = 0;
+      rig.rightLeg.rotation.x = 0;
+      rig.leftShin.rotation.x = 0;
+      rig.rightShin.rotation.x = 0;
+
+      if (!openingIntro.monolithPulseDone && t > 4.75) {
+        openingIntro.monolithPulseDone = true;
+        audio.playBossWindup();
+        vfx.spawnBurst(new THREE.Vector3(-1.4, monoY + 0.2, -1.6), 0xf43f5e, 14, 3.2);
+        vfx.spawnBurst(new THREE.Vector3(1.8, monoY - 0.1, 0.2), 0x38bdf8, 14, 3.2);
+        vfx.spawnBurst(new THREE.Vector3(0.0, monoY + 0.6, -1.8), 0xc084fc, 14, 3.2);
+      }
+    } else if (t < 12.2) {
+      // Beat 3: Dramatic orbital sweep framing Kael drawing his Crystal Katana with glowing sparks!
+      const p = smooth((t - 8.2) / 4.0);
+      camera.fov = lerp(50, 48, p);
+      camera.updateProjectionMatrix();
+
+      const orbitAng = lerp(-0.78, 0.56, p);
+      const rad = lerp(6.6, 5.2, Math.sin(p * Math.PI));
+      camera.position.set(
+        Math.sin(orbitAng) * rad,
+        plazaY + lerp(2.85, 1.95, p),
+        6.5 + Math.cos(orbitAng) * rad,
+      );
+      _cutLook.set(0, plazaY + 1.52, 6.5);
+
+      // Kael raises & draws his Crystal Aether Katana cleanly into combat guard
+      if (t < 9.35) {
+        const prep = smooth((t - 8.2) / 1.15);
+        rig.rightArm.rotation.x = lerp(0.14, -1.35, prep);
+        rig.rightArm.rotation.z = lerp(-0.08, -0.35, prep);
+        rig.rightForearm.rotation.x = lerp(-0.22, -0.58, prep);
+        rig.bodyGroup.rotation.y = lerp(0, -0.24, prep);
+        rig.headGroup.rotation.x = lerp(-0.2, 0.02, prep);
+      } else {
+        const settle = smooth((t - 9.35) / 0.55);
+        rig.rightArm.rotation.x = lerp(-1.35, 0.16, settle);
+        rig.rightArm.rotation.z = lerp(-0.35, -0.16, settle);
+        rig.rightForearm.rotation.x = lerp(-0.58, -0.32, settle);
+        rig.leftArm.rotation.x = lerp(-0.06, -0.28, settle);
+        rig.leftForearm.rotation.x = lerp(-0.18, -0.45, settle);
+        rig.bodyGroup.rotation.y = lerp(-0.24, 0.18, settle);
+        if (!openingIntro.katanaDrawDone) {
+          openingIntro.katanaDrawDone = true;
+          audio.playKatanaDraw();
+          vfx.triggerShake(0.14);
+          vfx.spawnBurst(new THREE.Vector3(-0.35, plazaY + 1.35, 5.6), 0x7dd3fc, 16, 2.2);
+          vfx.spawnSlashArc(player.pos, player.yaw, 2.35, 0x7dd3fc, 0.12, 0.22, 0.28, 1, 1.2);
+        }
+      }
+    } else {
+      // Beat 4: Seamless glide directly behind Kael into the live third-person gameplay camera
+      const p = smooth((t - 12.2) / (dur - 12.2));
+      camera.fov = lerp(48, CONFIG.BASE_FOV, p);
+      camera.updateProjectionMatrix();
+
+      const endAngle = 0.56;
+      _cutCamA.set(Math.sin(endAngle) * 6.6, plazaY + 1.95, 6.5 + Math.cos(endAngle) * 6.6);
+      const pitch = 0.26;
+      _lookTarget.set(0, plazaY + 1.55, 6.5);
+      _cutCamB.set(
+        _lookTarget.x,
+        _lookTarget.y + Math.sin(pitch) * camState.distance,
+        _lookTarget.z + Math.cos(pitch) * camState.distance,
+      );
+      camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+      _cutLook.set(0, plazaY + 1.52, 6.5).lerp(_lookTarget, p);
+
+      rig.bodyGroup.rotation.y = lerp(0.18, 0.0, p);
+      rig.rightArm.rotation.set(lerp(0.16, 0.14, p), 0, lerp(-0.16, -0.08, p));
+      rig.leftArm.rotation.set(lerp(-0.28, 0.0, p), 0, 0.08);
+      rig.rightForearm.rotation.x = lerp(-0.32, -0.22, p);
+      rig.leftForearm.rotation.x = lerp(-0.45, -0.18, p);
+    }
+
+    if (vfx.cameraShake > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.y += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.z += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.8);
+    }
+
+    rig.group.position.copy(player.pos);
+    rig.group.rotation.y = player.yaw;
+    camera.lookAt(_cutLook);
+
+    if (t >= dur) {
+      finishOpeningIntro();
+    }
+  }
+
+  function updateBossIntro(dt: number, elapsed: number) {
+    if (!bossIntro.active || !bossIntro.bossId) return;
+    bossIntro.timer += dt;
+    const t = bossIntro.timer;
+    const dur = bossIntro.duration;
+    const id = bossIntro.bossId;
+
+    // Reveal animated title card cleanly after first beat
+    if (!bossIntro.cardShown && t > 0.45) {
+      bossIntro.cardShown = true;
+      document.getElementById('boss-intro-card')?.classList.add('visible');
+    }
+    // Fade title card out just before gameplay resumes
+    if (t > dur - 0.65) {
+      document.getElementById('boss-intro-card')?.classList.remove('visible');
+    }
+
+    // Subtle idle Hero ready stance & scarf breeze during cutscene
+    const rig = player.rig;
+    rig.group.position.copy(player.pos);
+    rig.group.rotation.y = player.yaw;
+    rig.bodyGroup.position.y = Math.sin(elapsed * 2.4) * 0.016;
+    rig.rightArm.rotation.x = lerp(rig.rightArm.rotation.x, 0.28, dt * 6);
+    rig.leftArm.rotation.x = lerp(rig.leftArm.rotation.x, -0.25, dt * 6);
+    for (let i = 0; i < rig.scarfSegments.length; i++) {
+      rig.scarfSegments[i].rotation.x = (i === 0 ? -0.38 : -0.12) + Math.sin(elapsed * 6.0 - i * 0.8) * 0.16;
+    }
+
+    const smooth = (x: number) => {
+      const c = clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+
+    const targetFov = t < dur - 1.0 ? 50 : lerp(50, CONFIG.BASE_FOV, smooth((t - (dur - 1.0)) / 1.0));
+    camera.fov = lerp(camera.fov, targetFov, Math.min(1, dt * 8));
+    camera.updateProjectionMatrix();
+
+    // Base combat camera destination behind hero facing boss
+    const computeCombatCam = (bossPos: THREE.Vector3, outPos: THREE.Vector3, outLook: THREE.Vector3) => {
+      const cYaw = Math.atan2(player.pos.x - bossPos.x, player.pos.z - bossPos.z);
+      const pitch = 0.25;
+      outLook.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+      outPos.set(
+        outLook.x + Math.cos(pitch) * Math.sin(cYaw) * camState.distance,
+        outLook.y + Math.sin(pitch) * camState.distance,
+        outLook.z + Math.cos(pitch) * Math.cos(cYaw) * camState.distance,
+      );
+    };
+
+    if (id === 'kurogane') {
+      animateKuroganeAmbient(kurogane, elapsed, 0.35);
+      const bx = kurogane.pos.x;
+      const by = SHRINE_ARENA.plateauY;
+      const bz = kurogane.pos.z;
+      const fwdX = Math.sin(kurogane.yaw);
+      const fwdZ = Math.cos(kurogane.yaw);
+      const rightX = Math.cos(kurogane.yaw);
+      const rightZ = -Math.sin(kurogane.yaw);
+
+      if (t < 1.75) {
+        // Shot 1: Low-angle crane shot rising past the glowing Odachi up to Kurogane's Oni Kabuto mask
+        const p = smooth(t / 1.75);
+        camera.position.set(
+          bx + fwdX * lerp(4.1, 5.4, p) + rightX * lerp(1.75, 1.15, p),
+          by + lerp(1.05, 3.65, p),
+          bz + fwdZ * lerp(4.1, 5.4, p) + rightZ * lerp(1.75, 1.15, p),
+        );
+        _cutLook.set(bx + rightX * lerp(0.85, 0.0, p), by + lerp(1.6, 3.35, p), bz + rightZ * lerp(0.85, 0.0, p));
+        kurogane.rightArm.rotation.x = lerp(0.35, -0.4, p);
+        if (!bossIntro.pulse1 && t > 0.65) {
+          bossIntro.pulse1 = true;
+          vfx.spawnBurst(new THREE.Vector3(bx, by + 2.3, bz), 0xf43f5e, 14, 2.2);
+        }
+      } else if (t < 3.55) {
+        // Shot 2: Kurogane draws his Odachi overhead and unleashes a crimson intimidation cleave!
+        const p = smooth((t - 1.75) / 1.8);
+        const orbitAng = kurogane.yaw + lerp(0.28, -0.92, p);
+        const rad = lerp(6.2, 8.8, p);
+        camera.position.set(
+          bx + Math.sin(orbitAng) * rad,
+          by + lerp(3.4, 2.55, p),
+          bz + Math.cos(orbitAng) * rad,
+        );
+        _cutLook.set(bx, by + 2.45, bz);
+
+        if (t < 2.38) {
+          const raiseP = smooth((t - 1.75) / 0.63);
+          kurogane.rightArm.rotation.x = lerp(-0.4, -2.25, raiseP);
+          kurogane.leftArm.rotation.x = lerp(-0.1, -0.65, raiseP);
+        } else {
+          const slamP = smooth((t - 2.38) / 0.32);
+          kurogane.rightArm.rotation.x = lerp(-2.25, 0.32, slamP);
+          kurogane.leftArm.rotation.x = lerp(-0.65, -0.15, slamP);
+          if (!bossIntro.pulse2) {
+            bossIntro.pulse2 = true;
+            audio.playBossRoar();
+            vfx.triggerShake(0.34);
+            vfx.spawnSlashArc(kurogane.pos, kurogane.yaw, 5.8, 0xf43f5e, 0.12, 0.22, 0.34, 1, 1.85);
+            vfx.spawnBurst(new THREE.Vector3(bx + fwdX * 1.4, by + 1.4, bz + fwdZ * 1.4), 0xfde047, 16, 2.8);
+          }
+        }
+      } else {
+        // Shot 3: Smooth swoop behind hero into combat camera
+        const p = smooth((t - 3.55) / (dur - 3.55));
+        const endOrbit = kurogane.yaw - 0.92;
+        _cutCamA.set(bx + Math.sin(endOrbit) * 8.8, by + 2.55, bz + Math.cos(endOrbit) * 8.8);
+        computeCombatCam(kurogane.pos, _cutCamB, _lookTarget);
+        camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+        _cutLook.set(bx, by + 2.45, bz).lerp(_lookTarget, p);
+      }
+    } else if (id === 'mizuchi') {
+      animateMizuchiAmbient(mizuchi, elapsed);
+      const bx = WATER_ARENA.x;
+      const wy = WATER_ARENA.waterY;
+      const bz = WATER_ARENA.z;
+
+      if (t < 1.8) {
+        // Shot 1: Low glide across shimmering sanctum water as Mizuchi rises majestically out of a hydro spire!
+        const p = smooth(t / 1.8);
+        mizuchi.pos.set(bx, lerp(wy - 1.8, wy + 2.15, p), bz);
+        mizuchi.group.position.copy(mizuchi.pos);
+
+        const approachAng = mizuchi.yaw + lerp(0.18, 0.42, p);
+        const rad = lerp(11.5, 6.2, p);
+        camera.position.set(
+          bx + Math.sin(approachAng) * rad,
+          wy + lerp(1.15, 3.65, p),
+          bz + Math.cos(approachAng) * rad,
+        );
+        _cutLook.set(bx, wy + lerp(1.2, 4.4, p), bz);
+
+        if (!bossIntro.pulse1 && t > 0.55) {
+          bossIntro.pulse1 = true;
+          audio.playGeyserBlast();
+          vfx.triggerShake(0.24);
+          vfx.spawnWaterRipple(bx, wy, bz, 7.5);
+          vfx.spawnBurst(new THREE.Vector3(bx, wy + 1.2, bz), 0x67e8f9, 22, 3.4);
+        }
+      } else if (t < 3.55) {
+        // Shot 2: Elegant upward orbital sweep as her Sacred Hydro Halo ignites & arms spread wide
+        const p = smooth((t - 1.8) / 1.75);
+        mizuchi.pos.set(bx, lerp(wy + 2.15, wy + 1.6, p) + Math.sin(elapsed * 3.0) * 0.16, bz);
+        mizuchi.group.position.copy(mizuchi.pos);
+        mizuchi.leftArm.rotation.z = lerp(0.05, -0.88, Math.sin(p * Math.PI));
+        mizuchi.rightArm.rotation.z = lerp(-0.05, 0.88, Math.sin(p * Math.PI));
+
+        const orbitAng = mizuchi.yaw + lerp(0.42, -1.05, p);
+        const rad = lerp(6.2, 9.2, p);
+        camera.position.set(
+          bx + Math.sin(orbitAng) * rad,
+          wy + lerp(3.65, 4.8, p),
+          bz + Math.cos(orbitAng) * rad,
+        );
+        _cutLook.set(bx, mizuchi.pos.y + 2.55, bz);
+
+        if (!bossIntro.pulse2 && t > 2.2) {
+          bossIntro.pulse2 = true;
+          audio.playHydroSpear();
+          vfx.spawnWaterRipple(bx, wy, bz, 9.5);
+          for (let k = 0; k < 4; k++) {
+            const ka = (k / 4) * Math.PI * 2 + 0.4;
+            vfx.spawnBurst(
+              new THREE.Vector3(bx + Math.cos(ka) * 4.5, wy + 0.6, bz + Math.sin(ka) * 4.5),
+              0x38bdf8,
+              10,
+              2.4,
+            );
+          }
+        }
+      } else {
+        // Shot 3: Smooth glide into combat camera
+        const p = smooth((t - 3.55) / (dur - 3.55));
+        mizuchi.pos.set(bx, wy + 1.6, bz);
+        mizuchi.group.position.copy(mizuchi.pos);
+        const endOrbit = mizuchi.yaw - 1.05;
+        _cutCamA.set(bx + Math.sin(endOrbit) * 9.2, wy + 4.8, bz + Math.cos(endOrbit) * 9.2);
+        computeCombatCam(mizuchi.pos, _cutCamB, _lookTarget);
+        camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+        _cutLook.set(bx, wy + 4.1, bz).lerp(_lookTarget, p);
+      }
+    } else {
+      // VAELOR — Eclipse Sovereign Celestial Descent & Twin Greatsword Awakening
+      animateVaelorAmbient(vaelor, elapsed, 0.28);
+      const bx = ECLIPSE_ARENA.x;
+      const fy = ECLIPSE_ARENA.floorY;
+      const bz = ECLIPSE_ARENA.z;
+
+      if (t < 1.85) {
+        // Shot 1: Low-angle skyward tilt as Vaelor descends majestically with wings spread wide
+        const p = smooth(t / 1.85);
+        vaelor.pos.set(bx, lerp(fy + 12.2, fy + 2.1, p), bz);
+        vaelor.group.position.copy(vaelor.pos);
+        vaelor.leftArm.rotation.set(lerp(-0.4, -1.25, p), 0, lerp(0.55, 0.15, p));
+        vaelor.rightArm.rotation.set(lerp(-0.4, -1.25, p), 0, lerp(-0.55, -0.15, p));
+
+        const ang = vaelor.yaw + lerp(-0.22, 0.32, p);
+        const rad = lerp(9.2, 6.8, p);
+        camera.position.set(
+          bx + Math.sin(ang) * rad,
+          fy + lerp(1.5, 4.1, p),
+          bz + Math.cos(ang) * rad,
+        );
+        _cutLook.set(bx, vaelor.pos.y + 2.65, bz);
+
+        if (!bossIntro.pulse1 && t > 1.45) {
+          bossIntro.pulse1 = true;
+          audio.playBossSlam();
+          vfx.triggerShake(0.32);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 0.8, bz), 0xc084fc, 22, 3.8);
+        }
+      } else if (t < 3.65) {
+        // Shot 2: Vaelor crosses & flares his Twin Eclipse Greatswords, unleashing violet-gold starlight!
+        const p = smooth((t - 1.85) / 1.8);
+        vaelor.pos.set(bx, lerp(fy + 2.1, fy + 1.8, p) + Math.sin(elapsed * 2.8) * 0.14, bz);
+        vaelor.group.position.copy(vaelor.pos);
+
+        if (t < 2.45) {
+          const crossP = smooth((t - 1.85) / 0.6);
+          vaelor.leftArm.rotation.set(-1.35, 0, lerp(0.15, -0.65, crossP));
+          vaelor.rightArm.rotation.set(-1.35, 0, lerp(-0.15, 0.65, crossP));
+        } else {
+          const flareP = smooth((t - 2.45) / 0.35);
+          vaelor.leftArm.rotation.set(lerp(-1.35, 0.18, flareP), 0, lerp(-0.65, 0.42, flareP));
+          vaelor.rightArm.rotation.set(lerp(-1.35, 0.18, flareP), 0, lerp(0.65, -0.42, flareP));
+          if (!bossIntro.pulse2) {
+            bossIntro.pulse2 = true;
+            audio.playBossRoar();
+            vfx.triggerShake(0.38);
+            vfx.spawnBurst(new THREE.Vector3(bx, vaelor.pos.y + 2.5, bz), 0xe879f9, 26, 4.2);
+            vfx.spawnBurst(new THREE.Vector3(bx, vaelor.pos.y + 2.5, bz), 0xfef08a, 18, 3.4);
+          }
+        }
+
+        const orbitAng = vaelor.yaw + lerp(0.32, -1.12, p);
+        const rad = lerp(6.8, 10.2, p);
+        camera.position.set(
+          bx + Math.sin(orbitAng) * rad,
+          fy + lerp(4.1, 5.2, p),
+          bz + Math.cos(orbitAng) * rad,
+        );
+        _cutLook.set(bx, vaelor.pos.y + 2.7, bz);
+      } else {
+        // Shot 3: Sweeping blend into combat camera
+        const p = smooth((t - 3.65) / (dur - 3.65));
+        vaelor.pos.set(bx, fy + 1.8, bz);
+        vaelor.group.position.copy(vaelor.pos);
+        const endOrbit = vaelor.yaw - 1.12;
+        _cutCamA.set(bx + Math.sin(endOrbit) * 10.2, fy + 5.2, bz + Math.cos(endOrbit) * 10.2);
+        computeCombatCam(vaelor.pos, _cutCamB, _lookTarget);
+        camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+        _cutLook.set(bx, fy + 4.3, bz).lerp(_lookTarget, p);
+      }
+    }
+
+    if (vfx.cameraShake > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.y += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.z += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.8);
+    }
+    camera.lookAt(_cutLook);
+
+    if (t >= dur) {
+      finishBossIntro();
+    }
+  }
+
+  function updateBossDeathCutscene(dt: number, elapsed: number) {
+    if (!bossDeath.active || !bossDeath.bossId) return;
+    bossDeath.timer += dt;
+    const t = bossDeath.timer;
+    const dur = bossDeath.duration;
+    const id = bossDeath.bossId;
+
+    const smooth = (x: number) => {
+      const c = clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+
+    // Subtle hero wind & scarf animation during defeat cutscene
+    const rig = player.rig;
+    rig.group.position.copy(player.pos);
+    rig.group.rotation.y = player.yaw;
+    rig.bodyGroup.position.y = Math.sin(elapsed * 2.2) * 0.015;
+    for (let i = 0; i < rig.scarfSegments.length; i++) {
+      rig.scarfSegments[i].rotation.x = (i === 0 ? -0.38 : -0.12) + Math.sin(elapsed * 5.8 - i * 0.8) * 0.16;
+    }
+
+    // Update active death dissolution shards / petals / starlight feathers
+    for (let i = bossDeath.shards.length - 1; i >= 0; i--) {
+      const s = bossDeath.shards[i];
+      s.life += dt;
+      if (s.swirlAngle !== undefined && s.swirlRadius !== undefined) {
+        // Mizuchi hydro vortex spiral ascension
+        s.swirlAngle += dt * 3.8;
+        s.swirlRadius += dt * 0.85;
+        s.mesh.position.x = bossDeath.bossBasePos.x + Math.cos(s.swirlAngle) * s.swirlRadius;
+        s.mesh.position.z = bossDeath.bossBasePos.z + Math.sin(s.swirlAngle) * s.swirlRadius;
+        s.mesh.position.y += s.vel.y * dt;
+      } else {
+        s.mesh.position.addScaledVector(s.vel, dt);
+        if (id === 'vaelor') {
+          s.vel.multiplyScalar(Math.max(0, 1 - dt * 0.55));
+          s.vel.y -= 3.2 * dt;
+        }
+      }
+      s.mesh.rotation.x += s.rotVel.x * dt;
+      s.mesh.rotation.y += s.rotVel.y * dt;
+      s.mesh.rotation.z += s.rotVel.z * dt;
+      const fade = clamp(1.0 - s.life / s.maxLife, 0, 1);
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = fade * 0.94;
+      if (fade <= 0) s.mesh.visible = false;
+    }
+
+    const computeReturnCam = (outPos: THREE.Vector3, outLook: THREE.Vector3) => {
+      outLook.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+      const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
+      const dirY = Math.sin(camState.pitch);
+      const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
+      outPos.set(
+        outLook.x + dirX * camState.currentDist,
+        Math.max(
+          getTerrainHeight(outLook.x + dirX * camState.currentDist, outLook.z + dirZ * camState.currentDist) + 0.55,
+          outLook.y + dirY * camState.currentDist,
+        ),
+        outLook.z + dirZ * camState.currentDist,
+      );
+    };
+
+    if (id === 'kurogane') {
+      const bx = SHRINE_ARENA.x;
+      const by = SHRINE_ARENA.plateauY;
+      const bz = SHRINE_ARENA.z;
+
+      if (t < 1.8) {
+        // Shot 1: Slow-mo stagger & warrior's kneel with blazing crimson-gold armor fractures
+        const p = smooth(t / 1.8);
+        camera.fov = lerp(48, 44, p);
+        camera.updateProjectionMatrix();
+
+        kurogane.bodyGroup.position.y = lerp(0, -0.62, p);
+        kurogane.bodyGroup.rotation.x = lerp(0.05, 0.36, p);
+        kurogane.rightArm.rotation.x = lerp(0.25, 0.95, p);
+        kurogane.leftArm.rotation.x = lerp(-0.1, 0.42, p);
+
+        const ang = kurogane.yaw + lerp(-0.42, 0.48, p);
+        const rad = lerp(6.8, 5.4, p);
+        camera.position.set(bx + Math.sin(ang) * rad, by + lerp(1.5, 2.35, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, by + lerp(2.2, 1.65, p), bz);
+
+        if (!bossDeath.phase1Done && t > 0.6) {
+          bossDeath.phase1Done = true;
+          audio.playBossSlam();
+          vfx.triggerShake(0.28);
+          vfx.spawnBurst(new THREE.Vector3(bx, by + 2.1, bz), 0xfde047, 18, 2.8);
+        }
+        if (!bossDeath.phase2Done && t > 1.3) {
+          bossDeath.phase2Done = true;
+          vfx.spawnBurst(new THREE.Vector3(bx, by + 1.8, bz), 0xf43f5e, 22, 3.2);
+        }
+      } else if (t < 3.5) {
+        // Shot 2: Kabuto bows -> dissolves into 32 rising crimson embers & sakura petals + Sky Beam!
+        const p = smooth((t - 1.8) / 1.7);
+        camera.fov = lerp(44, 52, p);
+        camera.updateProjectionMatrix();
+
+        if (!bossDeath.dissolved && t >= 2.25) {
+          bossDeath.dissolved = true;
+          kurogane.group.visible = false;
+          spawnDeathDissolveShards('kurogane');
+          if (!bossDeath.beamSpawned) {
+            bossDeath.beamSpawned = true;
+            world.spawnSkyBeam(SHRINE_ARENA.x, SHRINE_ARENA.plateauY, SHRINE_ARENA.z, 0xf43f5e);
+          }
+          audio.playVictoryFanfare();
+          audio.playBossSlam();
+          vfx.triggerShake(0.42);
+          vfx.spawnBurst(new THREE.Vector3(bx, by + 2.2, bz), 0xf43f5e, 32, 4.4);
+          vfx.spawnBurst(new THREE.Vector3(bx, by + 2.2, bz), 0xfde047, 22, 3.6);
+        }
+
+        if (!bossDeath.bannerShown && t >= 2.45) {
+          bossDeath.bannerShown = true;
+          const banner = document.getElementById('victory-banner');
+          const sub = document.getElementById('victory-sub');
+          if (sub) sub.textContent = kurogane.title;
+          banner?.classList.add('visible');
+        }
+
+        const ang = kurogane.yaw + lerp(0.48, 1.35, p);
+        const rad = lerp(5.4, 11.2, p);
+        camera.position.set(bx + Math.sin(ang) * rad, by + lerp(2.35, 5.4, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, by + lerp(1.8, 4.6, p), bz);
+      } else {
+        // Shot 3: Heroic pull-back framing Kael under the Torii Gate blending to live camera
+        const p = smooth((t - 3.5) / (dur - 3.5));
+        camera.fov = lerp(52, CONFIG.BASE_FOV, p);
+        camera.updateProjectionMatrix();
+        const endAng = kurogane.yaw + 1.35;
+        _cutCamA.set(bx + Math.sin(endAng) * 11.2, by + 5.4, bz + Math.cos(endAng) * 11.2);
+        computeReturnCam(_cutCamB, _lookTarget);
+        camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+        _cutLook.set(bx, by + 4.6, bz).lerp(_lookTarget, p);
+      }
+    } else if (id === 'mizuchi') {
+      const bx = WATER_ARENA.x;
+      const wy = WATER_ARENA.waterY;
+      const bz = WATER_ARENA.z;
+
+      if (t < 1.8) {
+        // Shot 1: Low glide over mirror Sanctum water as Mizuchi levitates skyward & hydro halo flares
+        const p = smooth(t / 1.8);
+        camera.fov = lerp(48, 45, p);
+        camera.updateProjectionMatrix();
+
+        animateMizuchiAmbient(mizuchi, elapsed * 1.9);
+        mizuchi.pos.set(bx, lerp(wy + 1.6, wy + 5.2, p), bz);
+        mizuchi.group.position.copy(mizuchi.pos);
+        mizuchi.leftArm.rotation.z = lerp(0.1, -0.95, p);
+        mizuchi.rightArm.rotation.z = lerp(-0.1, 0.95, p);
+
+        const ang = mizuchi.yaw + lerp(-0.35, 0.55, p);
+        const rad = lerp(9.5, 7.2, p);
+        camera.position.set(bx + Math.sin(ang) * rad, wy + lerp(1.2, 3.8, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, mizuchi.pos.y + 1.8, bz);
+
+        if (!bossDeath.phase1Done && t > 0.5) {
+          bossDeath.phase1Done = true;
+          vfx.spawnWaterRipple(bx, wy, bz, 9.0);
+          audio.playVortexHum();
+        }
+        if (!bossDeath.phase2Done && t > 1.25) {
+          bossDeath.phase2Done = true;
+          vfx.spawnWaterRipple(bx, wy, bz, 11.5);
+          vfx.spawnBurst(new THREE.Vector3(bx, mizuchi.pos.y + 1.4, bz), 0x67e8f9, 24, 3.6);
+        }
+      } else if (t < 3.5) {
+        // Shot 2: Hydro vortex dissolution into 32 ascending luminous aqua crystals + basin ripple + Sky Beam
+        const p = smooth((t - 1.8) / 1.7);
+        camera.fov = lerp(45, 53, p);
+        camera.updateProjectionMatrix();
+
+        if (!bossDeath.dissolved && t >= 2.15) {
+          bossDeath.dissolved = true;
+          mizuchi.group.visible = false;
+          spawnDeathDissolveShards('mizuchi');
+          if (!bossDeath.beamSpawned) {
+            bossDeath.beamSpawned = true;
+            world.spawnSkyBeam(WATER_ARENA.x, WATER_ARENA.waterY, WATER_ARENA.z, 0x38bdf8);
+          }
+          audio.playGeyserBlast();
+          audio.playVictoryFanfare();
+          vfx.triggerShake(0.38);
+          vfx.spawnWaterRipple(bx, wy, bz, 14.0);
+          vfx.spawnBurst(new THREE.Vector3(bx, wy + 4.8, bz), 0x38bdf8, 34, 5.0);
+          vfx.spawnBurst(new THREE.Vector3(bx, wy + 4.8, bz), 0xe0f2fe, 20, 3.8);
+        }
+
+        if (!bossDeath.bannerShown && t >= 2.4) {
+          bossDeath.bannerShown = true;
+          const banner = document.getElementById('victory-banner');
+          const sub = document.getElementById('victory-sub');
+          if (sub) sub.textContent = mizuchi.title;
+          banner?.classList.add('visible');
+        }
+
+        const ang = mizuchi.yaw + lerp(0.55, 1.45, p);
+        const rad = lerp(7.2, 13.0, p);
+        camera.position.set(bx + Math.sin(ang) * rad, wy + lerp(3.8, 6.2, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, wy + lerp(4.8, 6.4, p), bz);
+      } else {
+        // Shot 3: Tranquil sunlit wide sweep framing Kael on the Sanctum water -> live camera
+        const p = smooth((t - 3.5) / (dur - 3.5));
+        camera.fov = lerp(53, CONFIG.BASE_FOV, p);
+        camera.updateProjectionMatrix();
+        const endAng = mizuchi.yaw + 1.45;
+        _cutCamA.set(bx + Math.sin(endAng) * 13.0, wy + 6.2, bz + Math.cos(endAng) * 13.0);
+        computeReturnCam(_cutCamB, _lookTarget);
+        camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+        _cutLook.set(bx, wy + 6.4, bz).lerp(_lookTarget, p);
+      }
+    } else {
+      // =====================================================================
+      // VAELOR — EPIC MULTI-SHOT CELESTIAL SUPERNOVA FINALE (7.2s)
+      // =====================================================================
+      const bx = ECLIPSE_ARENA.x;
+      const fy = ECLIPSE_ARENA.floorY;
+      const bz = ECLIPSE_ARENA.z;
+
+      if (t < 1.9) {
+        // Shot 1 (0.0–1.9s): Sovereign's Fracture — close slow-mo orbit as Vaelor's wings & armor fracture
+        const p = smooth(t / 1.9);
+        camera.fov = lerp(48, 43, p);
+        camera.updateProjectionMatrix();
+
+        animateVaelorAmbient(vaelor, elapsed * 1.6, 1.35);
+        vaelor.pos.set(bx, fy + 3.2 + Math.sin(elapsed * 9) * 0.14, bz);
+        vaelor.group.position.copy(vaelor.pos);
+        vaelor.leftArm.rotation.set(-0.75 + Math.sin(elapsed * 18) * 0.12, 0, 0.92);
+        vaelor.rightArm.rotation.set(-0.75 + Math.cos(elapsed * 18) * 0.12, 0, -0.92);
+
+        const ang = vaelor.yaw + lerp(-0.55, 0.55, p);
+        const rad = lerp(8.4, 6.6, p);
+        camera.position.set(bx + Math.sin(ang) * rad, fy + lerp(3.4, 5.4, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, fy + 5.6, bz);
+
+        if (!bossDeath.phase1Done && t > 0.55) {
+          bossDeath.phase1Done = true;
+          audio.playBossRoar();
+          vfx.triggerShake(0.32);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xe879f9, 28, 4.4);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xfef08a, 20, 3.8);
+        }
+        if (!bossDeath.phase2Done && t > 1.3) {
+          bossDeath.phase2Done = true;
+          audio.playBossWindup();
+          vfx.triggerShake(0.28);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.8, bz), 0xffffff, 22, 4.0);
+        }
+      } else if (t < 3.9) {
+        // Shot 2 (1.9–3.9s): Gravitational Implosion — wide pull-back as blinding star core collapses Vaelor inward!
+        const p = smooth((t - 1.9) / 2.0);
+        camera.fov = lerp(43, 56, p);
+        camera.updateProjectionMatrix();
+
+        animateVaelorAmbient(vaelor, elapsed * 2.5, 1.8);
+        const jitter = (1 - p * 0.3) * 0.18;
+        vaelor.pos.set(
+          bx + (Math.random() - 0.5) * jitter,
+          fy + 3.2 + lerp(0, 1.1, p) + (Math.random() - 0.5) * jitter,
+          bz + (Math.random() - 0.5) * jitter,
+        );
+        vaelor.group.position.copy(vaelor.pos);
+        const contract = lerp(1.0, 0.52, p);
+        vaelor.group.scale.setScalar(contract);
+
+        if (bossDeath.supernovaCore) {
+          bossDeath.supernovaCore.visible = true;
+          const coreScale = lerp(0.25, 2.35, p) + Math.sin(elapsed * 38) * 0.18;
+          bossDeath.supernovaCore.scale.setScalar(coreScale);
+          const cMat = bossDeath.supernovaCore.material as THREE.MeshBasicMaterial;
+          cMat.opacity = clamp(p * 0.95, 0, 0.95);
+          cMat.color.setHex(Math.sin(elapsed * 30) > 0 ? 0xfef08a : 0xe879f9);
+        }
+
+        if (Math.random() < dt * 11) {
+          const a = Math.random() * Math.PI * 2;
+          const r = 3.5 + Math.random() * 4.5;
+          vfx.spawnBurst(new THREE.Vector3(bx + Math.cos(a) * r, fy + 5.6 + (Math.random() - 0.5) * 4, bz + Math.sin(a) * r), 0xfef08a, 4, 2.2);
+        }
+        if (t > 2.0 && t < 2.12) {
+          audio.playLaserHum();
+        }
+
+        const ang = vaelor.yaw + lerp(0.55, 1.35, p);
+        const rad = lerp(6.6, 22.0, p);
+        camera.position.set(bx + Math.sin(ang) * rad, fy + lerp(5.4, 11.5, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, fy + 5.6, bz);
+      } else if (t < 5.8) {
+        // Shot 3 (3.9–5.8s): CELESTIAL SUPERNOVA DETONATION & SKY CLEANSING!
+        const sinceBoom = t - 3.9;
+        const p = smooth(sinceBoom / 1.9);
+        camera.fov = lerp(60, 50, p);
+        camera.updateProjectionMatrix();
+
+        if (!bossDeath.dissolved) {
+          bossDeath.dissolved = true;
+          vaelor.group.visible = false;
+          vaelor.group.scale.setScalar(1);
+          spawnDeathDissolveShards('vaelor');
+          if (!bossDeath.beamSpawned) {
+            bossDeath.beamSpawned = true;
+            world.spawnSkyBeam(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY, ECLIPSE_ARENA.z, 0xc084fc);
+          }
+          // Begin cleansing the Eclipse sky into Golden Aurora immediately!
+          storyState.worldRestored = true;
+          world.goldenFireflies.visible = true;
+
+          audio.playSupernovaExplosion();
+          audio.playVictoryFanfare();
+          vfx.triggerShake(0.75);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xffffff, 42, 8.5);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xfef08a, 42, 7.6);
+          vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xe879f9, 36, 7.2);
+
+          if (bossDeath.supernovaFlash) bossDeath.supernovaFlash.visible = true;
+          if (bossDeath.supernovaRing1) bossDeath.supernovaRing1.visible = true;
+          if (bossDeath.supernovaRing2) bossDeath.supernovaRing2.visible = true;
+        }
+
+        if (bossDeath.supernovaCore) {
+          const shrink = Math.max(0.01, lerp(2.6, 0.01, clamp(sinceBoom / 0.65, 0, 1)));
+          bossDeath.supernovaCore.scale.setScalar(shrink);
+          (bossDeath.supernovaCore.material as THREE.MeshBasicMaterial).opacity = clamp(1 - sinceBoom / 0.65, 0, 1);
+        }
+        if (bossDeath.supernovaFlash) {
+          const fScale = 1.5 + sinceBoom * 14.5;
+          bossDeath.supernovaFlash.scale.setScalar(fScale);
+          (bossDeath.supernovaFlash.material as THREE.MeshBasicMaterial).opacity = clamp(0.85 * (1 - sinceBoom / 1.1), 0, 0.85);
+        }
+        if (bossDeath.supernovaRing1) {
+          const r1 = 3.0 + sinceBoom * 34.0;
+          bossDeath.supernovaRing1.scale.setScalar(r1);
+          (bossDeath.supernovaRing1.material as THREE.MeshBasicMaterial).opacity = clamp(0.95 * (1 - sinceBoom / 1.65), 0, 0.95);
+        }
+        if (bossDeath.supernovaRing2) {
+          const r2 = 2.5 + sinceBoom * 29.0;
+          bossDeath.supernovaRing2.scale.setScalar(r2);
+          bossDeath.supernovaRing2.rotation.z += dt * 1.4;
+          (bossDeath.supernovaRing2.material as THREE.MeshBasicMaterial).opacity = clamp(0.9 * (1 - sinceBoom / 1.5), 0, 0.9);
+        }
+
+        const ang = vaelor.yaw + lerp(1.35, 2.1, p);
+        const rad = lerp(22.0, 29.0, p);
+        camera.position.set(bx + Math.sin(ang) * rad, fy + lerp(11.5, 16.5, p), bz + Math.cos(ang) * rad);
+        _cutLook.set(bx, fy + 5.4, bz);
+      } else {
+        // Shot 4 (5.8–7.2s): Heroic low-angle silhouette framing Kael facing the clearing dawn sky
+        const p = smooth((t - 5.8) / (dur - 5.8));
+        camera.fov = lerp(50, 48, p);
+        camera.updateProjectionMatrix();
+
+        const kFwdX = Math.sin(player.yaw);
+        const kFwdZ = Math.cos(player.yaw);
+        const kRightX = Math.cos(player.yaw);
+        const kRightZ = -Math.sin(player.yaw);
+        camera.position.set(
+          player.pos.x - kFwdX * lerp(5.2, 6.8, p) + kRightX * lerp(2.2, -1.6, p),
+          player.pos.y + lerp(1.35, 2.4, p),
+          player.pos.z - kFwdZ * lerp(5.2, 6.8, p) + kRightZ * lerp(2.2, -1.6, p),
+        );
+        _cutLook.set(player.pos.x + kFwdX * 3.0, player.pos.y + lerp(1.75, 3.2, p), player.pos.z + kFwdZ * 3.0);
+      }
+    }
+
+    if (vfx.cameraShake > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.y += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.z += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.5);
+    }
+    camera.lookAt(_cutLook);
+
+    if (t >= dur) {
+      finishBossDeathCutscene();
+    }
+  }
+
+  function updateVillageInteractions(dt: number) {
+    if (shrineHealCooldown > 0) {
+      shrineHealCooldown = Math.max(0, shrineHealCooldown - dt);
+    }
+
+    // Drive active interactive NPC dialogue typewriter & auto-close if player wanders away or enters combat
+    if (npcDialogue.active && npcDialogue.npc) {
+      const distNpc = Math.hypot(
+        player.pos.x - npcDialogue.npc.pos.x,
+        player.pos.z - npcDialogue.npc.pos.z,
+      );
+      if (distNpc > 8.5 || getActiveBoss() !== null || player.dead) {
+        closeNpcDialogue();
+        return;
+      }
+      npcDialogue.timer += dt;
+      const line = npcDialogue.lines[npcDialogue.lineIndex] || '';
+      const targetChars = Math.min(line.length, Math.floor(npcDialogue.timer * 44));
+      if (targetChars > npcDialogue.typedChars) {
+        npcDialogue.typedChars = targetChars;
+        if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = line.slice(0, targetChars);
+        const ch = line[targetChars - 1];
+        if (ch && ch !== ' ' && targetChars - npcDialogue.lastTickChar >= 3) {
+          npcDialogue.lastTickChar = targetChars;
+          audio.playDialogueTick();
+        }
+      }
+      interactPromptBtn?.classList.remove('visible');
+      return;
+    }
+
+    // Don't display interact prompt during active boss combat or death
+    if (player.dead || getActiveBoss() !== null) {
+      activeInteractable = null;
+      interactPromptBtn?.classList.remove('visible');
+      return;
+    }
+
+    // Scan proximity to Sanctuary Healing Shrine & the 3 Solace Haven NPCs
+    let best: VillageInteractable | null = null;
+    let bestDist = Infinity;
+
+    const dShrine = Math.hypot(
+      player.pos.x - world.village.healingShrinePos.x,
+      player.pos.z - world.village.healingShrinePos.z,
+    );
+    if (dShrine < 5.4 && dShrine < bestDist) {
+      bestDist = dShrine;
+      best = { type: 'shrine' };
+    }
+
+    for (let i = 0; i < world.village.npcs.length; i++) {
+      const npc = world.village.npcs[i];
+      const dNpc = Math.hypot(player.pos.x - npc.pos.x, player.pos.z - npc.pos.z);
+      if (dNpc < 4.2 && dNpc < bestDist) {
+        bestDist = dNpc;
+        best = { type: 'npc', npc };
+      }
+    }
+
+    activeInteractable = best;
+    if (interactPromptBtn && interactPromptLabel) {
+      if (best) {
+        interactPromptBtn.classList.add('visible');
+        if (best.type === 'shrine') {
+          interactPromptBtn.classList.add('shrine-mode');
+          interactPromptLabel.textContent = 'Rest at Healing Shrine';
+        } else {
+          interactPromptBtn.classList.remove('shrine-mode');
+          interactPromptLabel.textContent = `Talk to ${best.npc.name}`;
+        }
+      } else {
+        interactPromptBtn.classList.remove('visible');
+      }
+    }
+  }
+
+  function startSealShatterCutscene() {
+    cleanupSealCutsceneVisuals();
+    closeNpcDialogue();
+    sealCutscene.active = true;
+    sealCutscene.pendingDelay = 0;
+    sealCutscene.timer = 0;
+    sealCutscene.currentBeat = -1;
+    sealCutscene.typedChars = 0;
+    sealCutscene.lastTickChar = -1;
+    sealCutscene.boxShown = false;
+    sealCutscene.chargePulseDone = false;
+    sealCutscene.beamFired = false;
+    sealCutscene.barrierShattered = false;
+
+    // Clear queued inputs & hide gameplay HUD + victory banner cleanly
+    input.jumpQueued = false;
+    input.dashQueued = false;
+    input.dashHeld = false;
+    input.attackQueued = false;
+    input.skillQueued = false;
+    player.vel.set(0, 0, 0);
+    setGameplayUIVisible(false);
+    setDialogueSpeaker('Kael', 'Aether Wanderer', false);
+    document.getElementById('victory-banner')?.classList.remove('visible');
+    document.getElementById('boss-intro-card')?.classList.remove('visible');
+    document.getElementById('rematch-btn')?.classList.remove('visible');
+    document.body.classList.add('boss-cutscene-active');
+    document.getElementById('cutscene-skip-btn')?.classList.add('visible');
+    if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = '';
+    if (rpgDialogueFillEl) rpgDialogueFillEl.style.transform = 'scaleX(0)';
+
+    // Ensure Eclipse Barrier dome is visible for the dramatic shatter!
+    world.eclipseBarrierMesh.visible = true;
+
+    // Compute exact 3D trajectory from Central Monolith crystal -> Vaelor's Eclipse Barrier dome
+    const monoY = getTerrainHeight(0, 0) + 4.4;
+    sealCutscene.beamStart.set(0, monoY, 0);
+    sealCutscene.beamEnd.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 7.5, ECLIPSE_ARENA.z);
+    sealCutscene.beamLen = sealCutscene.beamStart.distanceTo(sealCutscene.beamEnd);
+    sealCutscene.beamDir.subVectors(sealCutscene.beamEnd, sealCutscene.beamStart).normalize();
+    sealCutscene.beamRight
+      .crossVectors(sealCutscene.beamDir, new THREE.Vector3(0, 1, 0))
+      .normalize();
+
+    // Build 3-layer blazing Aether Light Beam anchored at the Monolith pointing at the Barrier
+    const beamGroup = new THREE.Group();
+    beamGroup.position.copy(sealCutscene.beamStart);
+    beamGroup.lookAt(sealCutscene.beamEnd);
+
+    const beamBodyGroup = new THREE.Group();
+    const len = sealCutscene.beamLen;
+
+    const makeBeamCyl = (rTop: number, rBot: number, color: number, opacity: number) => {
+      const geo = new THREE.CylinderGeometry(rTop, rBot, len, 14, 1, true);
+      geo.rotateX(Math.PI * 0.5);
+      geo.translate(0, 0, len * 0.5);
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      return { mesh: new THREE.Mesh(geo, mat), mat };
+    };
+
+    const core = makeBeamCyl(0.62, 0.78, 0xffffff, 0.96);
+    const mid = makeBeamCyl(1.42, 1.72, 0x7dd3fc, 0.72);
+    const outer = makeBeamCyl(2.45, 2.95, 0xfde047, 0.42);
+    beamBodyGroup.add(core.mesh, mid.mesh, outer.mesh);
+    beamBodyGroup.visible = false;
+    beamBodyGroup.scale.set(1, 1, 0.001);
+    beamGroup.add(beamBodyGroup);
+
+    // Charging muzzle star orb inside the Monolith crystal
+    const muzzleMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const muzzleOrb = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), muzzleMat);
+    beamGroup.add(muzzleOrb);
+
+    // 10 racing energy pulse rings streaking along the beam
+    const rings: THREE.Mesh[] = [];
+    for (let i = 0; i < 10; i++) {
+      const rMat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xfef08a : 0x7dd3fc,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const rMesh = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.16, 8, 24), rMat);
+      rMesh.visible = false;
+      beamGroup.add(rMesh);
+      rings.push(rMesh);
+    }
+
+    scene.add(beamGroup);
+    sealCutscene.beamGroup = beamGroup;
+    sealCutscene.beamBodyGroup = beamBodyGroup;
+    sealCutscene.beamCoreMat = core.mat;
+    sealCutscene.beamMidMat = mid.mat;
+    sealCutscene.beamOuterMat = outer.mat;
+    sealCutscene.muzzleOrb = muzzleOrb;
+    sealCutscene.muzzleOrbMat = muzzleMat;
+    sealCutscene.beamRings = rings;
+
+    // Pre-create dual shockwave rings at Eclipse Peak (hidden until impact)
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const impactRing = new THREE.Mesh(new THREE.RingGeometry(0.82, 1.0, 48), ringMat);
+    impactRing.rotation.x = -Math.PI * 0.5;
+    impactRing.position.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 6.5, ECLIPSE_ARENA.z);
+    impactRing.visible = false;
+    scene.add(impactRing);
+    sealCutscene.impactRing = impactRing;
+
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xc084fc,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const impactHalo = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.0, 48), haloMat);
+    impactHalo.position.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 7.5, ECLIPSE_ARENA.z);
+    impactHalo.lookAt(sealCutscene.beamStart);
+    impactHalo.visible = false;
+    scene.add(impactHalo);
+    sealCutscene.impactHalo = impactHalo;
+
+    // Stage Vaelor majestically facing the incoming beam / plaza
+    vaelor.yaw = vaelor.homeYaw;
+    vaelor.group.rotation.y = vaelor.yaw;
+
+    audio.playRestorationSwell();
+    camera.fov = 50;
+    camera.updateProjectionMatrix();
+  }
+
+  function spawnBarrierShatterShards() {
+    const cx = ECLIPSE_ARENA.x;
+    const cy = ECLIPSE_ARENA.floorY + 1.2;
+    const cz = ECLIPSE_ARENA.z;
+    const rad = ECLIPSE_ARENA.radius;
+
+    for (let i = 0; i < 38; i++) {
+      const azimuth = (i / 38) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const elev = 0.08 + Math.random() * 1.15;
+      const rCos = Math.cos(elev);
+      const nx = Math.cos(azimuth) * rCos;
+      const ny = Math.sin(elev);
+      const nz = Math.sin(azimuth) * rCos;
+
+      const shardGeo = new THREE.OctahedronGeometry(0.95 + Math.random() * 0.85, 0);
+      const col = i % 5 === 0 ? 0xfef08a : i % 2 === 0 ? 0xc084fc : 0xe879f9;
+      const shardMat = new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(shardGeo, shardMat);
+      mesh.position.set(cx + nx * rad, cy + ny * rad * 0.88, cz + nz * rad);
+      mesh.scale.set(1.5 + Math.random() * 1.2, 0.32 + Math.random() * 0.25, 1.8 + Math.random() * 1.4);
+      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      scene.add(mesh);
+
+      const speed = 15 + Math.random() * 19;
+      sealCutscene.shards.push({
+        mesh,
+        vel: new THREE.Vector3(nx * speed, ny * speed * 0.85 + 7.5 + Math.random() * 6, nz * speed),
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 8,
+        ),
+        life: 0,
+        maxLife: 2.2 + Math.random() * 0.9,
+      });
+    }
+  }
+
+  function finishSealShatterCutscene() {
+    if (!sealCutscene.active) return;
+    sealCutscene.active = false;
+    sealCutscene.pendingDelay = 0;
+
+    // Guarantee barrier is removed even if player skipped early
+    if (!sealCutscene.barrierShattered) {
+      world.eclipseBarrierMesh.visible = false;
+      audio.playSealShatter();
+    }
+    cleanupSealCutsceneVisuals();
+
+    document.body.classList.remove('boss-cutscene-active');
+    rpgDialogueBoxEl?.classList.remove('visible');
+    document.getElementById('cutscene-skip-btn')?.classList.remove('visible');
+    setGameplayUIVisible(true);
+
+    camera.fov = CONFIG.BASE_FOV;
+    camera.updateProjectionMatrix();
+    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+
+    showSealToast('✦ The Eclipse Seal has broken — Face Vaelor at Eclipse Peak ✦', 4400);
+  }
+
+  function updateSealShatterCutscene(dt: number, elapsed: number) {
+    if (!sealCutscene.active) return;
+    sealCutscene.timer += dt;
+    const t = sealCutscene.timer;
+    const dur = sealCutscene.duration;
+
+    const smooth = (x: number) => {
+      const c = clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+
+    // Show & hide RPG dialogue overlay cleanly
+    if (!sealCutscene.boxShown && t > 0.35) {
+      sealCutscene.boxShown = true;
+      rpgDialogueBoxEl?.classList.add('visible');
+    }
+    if (t > dur - 0.75) {
+      rpgDialogueBoxEl?.classList.remove('visible');
+    }
+
+    // Drive typewriter RPG dialogue lines
+    let beatIdx = SEAL_CUTSCENE_BEATS.length - 1;
+    for (let i = 0; i < SEAL_CUTSCENE_BEATS.length; i++) {
+      if (t >= SEAL_CUTSCENE_BEATS[i].start && t < SEAL_CUTSCENE_BEATS[i].end) {
+        beatIdx = i;
+        break;
+      }
+    }
+    const beat = SEAL_CUTSCENE_BEATS[beatIdx];
+    const beatLocalT = Math.max(0, t - beat.start);
+    const beatSpan = Math.max(0.1, beat.end - beat.start);
+    const beatProgress = clamp(beatLocalT / beatSpan, 0, 1);
+
+    if (sealCutscene.currentBeat !== beatIdx) {
+      sealCutscene.currentBeat = beatIdx;
+      sealCutscene.typedChars = 0;
+      sealCutscene.lastTickChar = -1;
+      if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = '';
+    }
+    const targetChars = Math.min(beat.line.length, Math.floor(beatLocalT * 42));
+    if (targetChars !== sealCutscene.typedChars) {
+      sealCutscene.typedChars = targetChars;
+      if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = beat.line.slice(0, targetChars);
+      const ch = beat.line[targetChars - 1];
+      if (ch && ch !== ' ' && targetChars - sealCutscene.lastTickChar >= 3) {
+        sealCutscene.lastTickChar = targetChars;
+        audio.playDialogueTick();
+      }
+    }
+    if (rpgDialogueFillEl) {
+      rpgDialogueFillEl.style.transform = `scaleX(${beatProgress})`;
+    }
+
+    // Keep Vaelor & ambient hero looking alive during cutscene
+    animateVaelorAmbient(vaelor, elapsed, t >= 4.1 ? 0.5 : 0.15);
+    const monoPos = sealCutscene.beamStart;
+    const endPos = sealCutscene.beamEnd;
+    const beamDir = sealCutscene.beamDir;
+    const beamRight = sealCutscene.beamRight;
+    const beamLen = sealCutscene.beamLen;
+
+    // Animate racing beam pulse rings & beam width/opacity across all shots
+    const beamProgress = t < 2.2 ? 0 : smooth((t - 2.2) / 1.85);
+    const beamFade = t < 5.3 ? 1.0 : clamp(1.0 - (t - 5.3) / 1.4, 0, 1);
+
+    if (sealCutscene.muzzleOrb && sealCutscene.muzzleOrbMat) {
+      if (t < 2.2) {
+        const ch = smooth(t / 2.2);
+        const s = 0.25 + ch * 1.35 + Math.sin(elapsed * 26) * 0.16 * ch;
+        sealCutscene.muzzleOrb.scale.setScalar(s);
+        sealCutscene.muzzleOrbMat.opacity = ch * 0.88;
+      } else {
+        const s = (1.65 + Math.sin(elapsed * 32) * 0.2) * beamFade;
+        sealCutscene.muzzleOrb.scale.setScalar(Math.max(0.01, s));
+        sealCutscene.muzzleOrbMat.opacity = 0.92 * beamFade;
+      }
+    }
+
+    if (sealCutscene.beamBodyGroup && t >= 2.2) {
+      sealCutscene.beamBodyGroup.visible = beamFade > 0.01;
+      const pulse = 1.0 + Math.sin(elapsed * 36) * 0.14;
+      const widthS = pulse * (0.35 + 0.65 * beamFade);
+      sealCutscene.beamBodyGroup.scale.set(widthS, widthS, Math.max(0.01, beamProgress));
+      if (sealCutscene.beamCoreMat) sealCutscene.beamCoreMat.opacity = 0.96 * beamFade;
+      if (sealCutscene.beamMidMat) sealCutscene.beamMidMat.opacity = 0.72 * beamFade;
+      if (sealCutscene.beamOuterMat) sealCutscene.beamOuterMat.opacity = 0.42 * beamFade;
+
+      const activeLen = beamLen * beamProgress;
+      for (let i = 0; i < sealCutscene.beamRings.length; i++) {
+        const ring = sealCutscene.beamRings[i];
+        const cycle = ((t - 2.2) * 1.45 + i / sealCutscene.beamRings.length) % 1;
+        const zPos = cycle * activeLen;
+        ring.visible = beamFade > 0.02 && activeLen > 4;
+        ring.position.set(0, 0, zPos);
+        const rs = (0.75 + Math.sin(cycle * Math.PI) * 0.65) * beamFade;
+        ring.scale.setScalar(Math.max(0.05, rs));
+        (ring.material as THREE.MeshBasicMaterial).opacity = 0.85 * beamFade * Math.sin(cycle * Math.PI);
+      }
+    }
+
+    // Update impact shockwaves & exploding 3D crystal shards after impact (t >= 4.1s)
+    if (sealCutscene.barrierShattered) {
+      const sinceHit = t - 4.1;
+      if (sealCutscene.impactRing) {
+        const rScale = 4.0 + sinceHit * 38.0;
+        sealCutscene.impactRing.scale.setScalar(rScale);
+        (sealCutscene.impactRing.material as THREE.MeshBasicMaterial).opacity = clamp(
+          1.0 - sinceHit / 1.45,
+          0,
+          0.92,
+        );
+      }
+      if (sealCutscene.impactHalo) {
+        const hScale = 5.0 + sinceHit * 32.0;
+        sealCutscene.impactHalo.scale.setScalar(hScale);
+        (sealCutscene.impactHalo.material as THREE.MeshBasicMaterial).opacity = clamp(
+          1.0 - sinceHit / 1.25,
+          0,
+          0.88,
+        );
+      }
+      for (let i = sealCutscene.shards.length - 1; i >= 0; i--) {
+        const s = sealCutscene.shards[i];
+        s.life += dt;
+        s.vel.y -= 13.5 * dt;
+        s.mesh.position.addScaledVector(s.vel, dt);
+        s.mesh.rotation.x += s.rotVel.x * dt;
+        s.mesh.rotation.y += s.rotVel.y * dt;
+        s.mesh.rotation.z += s.rotVel.z * dt;
+        const fade = clamp(1.0 - s.life / s.maxLife, 0, 1);
+        (s.mesh.material as THREE.MeshBasicMaterial).opacity = fade * 0.92;
+        if (fade <= 0) {
+          s.mesh.visible = false;
+        }
+      }
+    }
+
+    // --- 4-SHOT CAMERA CHOREOGRAPHY ---
+    if (t < 2.2) {
+      // Shot 1: Sweeping low-angle crane around the Central Monolith overcharging with Ember & Tide power
+      const p = smooth(t / 2.2);
+      camera.fov = lerp(50, 44, p);
+      camera.updateProjectionMatrix();
+
+      const ang = lerp(0.55, -0.85, p);
+      const rad = lerp(14.5, 11.2, p);
+      camera.position.set(Math.sin(ang) * rad, monoPos.y + lerp(1.2, 4.2, p), Math.cos(ang) * rad);
+      _cutLook.set(0, monoPos.y + 0.5, 0);
+
+      if (!sealCutscene.chargePulseDone && t > 0.95) {
+        sealCutscene.chargePulseDone = true;
+        audio.playBossWindup();
+        vfx.triggerShake(0.18);
+        vfx.spawnBurst(monoPos, 0xf43f5e, 16, 3.6);
+        vfx.spawnBurst(monoPos, 0x38bdf8, 16, 3.6);
+        vfx.spawnBurst(monoPos, 0xfde047, 18, 4.2);
+      }
+    } else if (t < 4.1) {
+      // Shot 2: Monolith FIRES the colossal light beam! Dynamic aerial tracking shot racing alongside the beam tip!
+      if (!sealCutscene.beamFired) {
+        sealCutscene.beamFired = true;
+        audio.playLaserHum();
+        audio.playSkillWave();
+        audio.playBossSlam();
+        vfx.triggerShake(0.36);
+        vfx.spawnBurst(monoPos, 0xfef08a, 28, 5.2);
+        vfx.spawnBurst(monoPos, 0x7dd3fc, 22, 4.6);
+      }
+
+      const p = smooth((t - 2.2) / 1.9);
+      camera.fov = lerp(46, 56, Math.sin(p * Math.PI));
+      camera.updateProjectionMatrix();
+
+      // Track the blazing front tip flying from Monolith across the valley to the Eclipse Dome
+      const tipDist = beamLen * clamp(beamProgress, 0.05, 1.0);
+      _cutLook.copy(monoPos).addScaledVector(beamDir, Math.min(beamLen, tipDist + 4.5));
+      const camBack = Math.max(0, tipDist - 16.5);
+      camera.position
+        .copy(monoPos)
+        .addScaledVector(beamDir, camBack)
+        .addScaledVector(beamRight, lerp(11.5, 17.5, p));
+      camera.position.y += lerp(6.8, 12.5, p);
+    } else if (t < 6.7) {
+      // Shot 3: Colossal Barrier Shatter explosion & majestic reveal of Vaelor spreading his wings!
+      if (!sealCutscene.barrierShattered) {
+        sealCutscene.barrierShattered = true;
+        world.eclipseBarrierMesh.visible = false;
+        if (sealCutscene.impactRing) sealCutscene.impactRing.visible = true;
+        if (sealCutscene.impactHalo) sealCutscene.impactHalo.visible = true;
+        spawnBarrierShatterShards();
+        audio.playSealShatter();
+        audio.playBossSlam();
+        audio.playBossRoar();
+        vfx.triggerShake(0.6);
+        vfx.spawnBurst(endPos, 0xfef08a, 34, 7.2);
+        vfx.spawnBurst(endPos, 0xc084fc, 38, 8.0);
+        vfx.spawnBurst(endPos, 0x7dd3fc, 24, 6.4);
+      }
+
+      const p = smooth((t - 4.1) / 2.6);
+      camera.fov = lerp(55, 48, p);
+      camera.updateProjectionMatrix();
+
+      const orbitAng = vaelor.homeYaw + lerp(0.55, -0.78, p);
+      const rad = lerp(38.0, 22.5, p);
+      camera.position.set(
+        ECLIPSE_ARENA.x + Math.sin(orbitAng) * rad,
+        ECLIPSE_ARENA.floorY + lerp(16.5, 8.8, p),
+        ECLIPSE_ARENA.z + Math.cos(orbitAng) * rad,
+      );
+      _cutLook.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + lerp(7.2, 4.4, p), ECLIPSE_ARENA.z);
+
+      // Dramatic wing-flare & twin sword pose as Vaelor awakens unsealed
+      vaelor.leftArm.rotation.set(lerp(-0.45, 0.12, p), 0, lerp(0.55, 0.15, p));
+      vaelor.rightArm.rotation.set(lerp(-0.45, 0.12, p), 0, lerp(-0.55, -0.15, p));
+    } else {
+      // Shot 4: Smooth glide back to the player's live third-person camera
+      const p = smooth((t - 6.7) / (dur - 6.7));
+      camera.fov = lerp(48, CONFIG.BASE_FOV, p);
+      camera.updateProjectionMatrix();
+
+      const endOrbit = vaelor.homeYaw - 0.78;
+      _cutCamA.set(
+        ECLIPSE_ARENA.x + Math.sin(endOrbit) * 22.5,
+        ECLIPSE_ARENA.floorY + 8.8,
+        ECLIPSE_ARENA.z + Math.cos(endOrbit) * 22.5,
+      );
+
+      _lookTarget.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+      const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
+      const dirY = Math.sin(camState.pitch);
+      const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
+      _cutCamB.set(
+        _lookTarget.x + dirX * camState.currentDist,
+        Math.max(getTerrainHeight(_lookTarget.x + dirX * camState.currentDist, _lookTarget.z + dirZ * camState.currentDist) + 0.55, _lookTarget.y + dirY * camState.currentDist),
+        _lookTarget.z + dirZ * camState.currentDist,
+      );
+
+      camera.position.lerpVectors(_cutCamA, _cutCamB, p);
+      _cutLook.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 4.4, ECLIPSE_ARENA.z).lerp(_lookTarget, p);
+    }
+
+    if (vfx.cameraShake > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.y += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.z += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.6);
+    }
+    camera.lookAt(_cutLook);
+
+    if (t >= dur) {
+      finishSealShatterCutscene();
+    }
+  }
+
+  function updatePlayer(dt: number, elapsed: number) {
+    if (player.dead) return;
+
+    if (player.iFrameTimer > 0) player.iFrameTimer = Math.max(0, player.iFrameTimer - dt);
+    if (player.comboWindow > 0) player.comboWindow = Math.max(0, player.comboWindow - dt);
+
+    if (!getActiveBoss() && player.hp < player.maxHp) {
+      player.hp = Math.min(player.maxHp, player.hp + 4.5 * dt);
+      updatePlayerHPUI();
+    }
+
+    if (player.skillCooldown > 0) {
+      player.skillCooldown = Math.max(0, player.skillCooldown - dt);
+      if (skillCdEl) skillCdEl.style.transform = `scaleY(${player.skillCooldown / CONFIG.SKILL_COOLDOWN})`;
+      if (skillCdTextEl) {
+        skillCdTextEl.textContent = player.skillCooldown > 0.05 ? String(Math.ceil(player.skillCooldown)) : '';
+      }
+    } else {
+      if (skillCdEl) skillCdEl.style.transform = 'scaleY(0)';
+      if (skillCdTextEl) skillCdTextEl.textContent = '';
+    }
+
+    if (input.attackQueued) {
+      input.attackQueued = false;
+      performPlayerAttack();
+    }
+    if (input.skillQueued) {
+      input.skillQueued = false;
+      performPlayerSkill();
+    }
+
+    if (player.landTimer > 0) player.landTimer = Math.max(0, player.landTimer - dt);
+
+    let attackLungeSpeed = 0;
+    if (player.attackTimer > 0) {
+      player.attackTimer = Math.max(0, player.attackTimer - dt);
+      const total = Math.max(0.01, player.attackDuration);
+      const prog = clamp(1 - player.attackTimer / total, 0, 1);
+
+      // Sync exact blade-whip moment for audio, slash VFX, and hit detection!
+      const vfxTrigger =
+        player.attackKind === 'skill'
+          ? 0.29
+          : player.comboStep === 3
+            ? 0.32
+            : player.comboStep === 2
+              ? 0.24
+              : 0.25;
+
+      // Smooth forward martial-arts footwork lunge during the strike phase (replaces instant teleport)
+      if (prog >= 0.16 && prog <= 0.48) {
+        attackLungeSpeed =
+          player.attackKind === 'skill'
+            ? 3.2
+            : player.comboStep === 3
+              ? 8.8
+              : 5.4;
+      }
+
+      if (!player.attackVfxFired && prog >= vfxTrigger) {
+        player.attackVfxFired = true;
+        if (player.attackKind === 'skill') {
+          audio.playSkillWave();
+          vfx.triggerShake(0.22);
+          vfx.spawnSlashArc(player.pos, player.yaw, 3.8, 0x38bdf8, 0, 0, 0.26, 1, 1.2);
+          vfx.spawnSkillWave(player.pos, player.yaw);
+        } else {
+          const step = player.comboStep;
+          audio.playSwordSwing(step);
+          if (step === 1) {
+            vfx.spawnSlashArc(player.pos, player.yaw, 2.55, 0x38bdf8, 0.14, 0.28, 0.22, 1, 1.18);
+          } else if (step === 2) {
+            vfx.spawnSlashArc(player.pos, player.yaw, 2.85, 0x7dd3fc, -0.14, -0.28, 0.24, -1, 1.18);
+          } else {
+            vfx.triggerShake(0.14);
+            vfx.spawnSlashArc(player.pos, player.yaw, 3.65, 0xfde047, 0.04, 0.0, 0.28, 1, 1.22);
+            vfx.spawnBurst(
+              new THREE.Vector3(
+                player.pos.x + Math.sin(player.yaw) * 1.15,
+                player.pos.y + 0.55,
+                player.pos.z + Math.cos(player.yaw) * 1.15,
+              ),
+              0x38bdf8,
+              9,
+              1.45,
+            );
+          }
+        }
+      }
+
+      const active = getActiveBoss();
+      if (
+        player.attackKind === 'combo' &&
+        !player.attackHitDone &&
+        active &&
+        prog >= vfxTrigger &&
+        prog <= 0.64
+      ) {
+        const range = player.comboStep === 3 ? 4.6 : 3.9;
+        if (Math.hypot(active.pos.x - player.pos.x, active.pos.z - player.pos.z) < range) {
+          player.attackHitDone = true;
+          const dmg = player.comboStep === 3 ? 34 : player.comboStep === 2 ? 20 : 16;
+          damageBoss(active, dmg, player.comboStep === 3);
+        }
+      }
+    }
+
+    let mx = input.joyX;
+    let my = input.joyY;
+    if (input.keys['KeyW'] || input.keys['ArrowUp']) my -= 1;
+    if (input.keys['KeyS'] || input.keys['ArrowDown']) my += 1;
+    if (input.keys['KeyA'] || input.keys['ArrowLeft']) mx -= 1;
+    if (input.keys['KeyD'] || input.keys['ArrowRight']) mx += 1;
+
+    const mag = Math.hypot(mx, my);
+    const sinY = Math.sin(camState.yaw);
+    const cosY = Math.cos(camState.yaw);
+    let worldDirX = Math.sin(player.yaw);
+    let worldDirZ = Math.cos(player.yaw);
+    if (mag > 0.06) {
+      const nx = mx / mag;
+      const ny = my / mag;
+      worldDirX = nx * cosY + ny * sinY;
+      worldDirZ = -nx * sinY + ny * cosY;
+    }
+
+    if (player.dashCooldown > 0) player.dashCooldown = Math.max(0, player.dashCooldown - dt);
+    if (dashCdEl) dashCdEl.style.transform = `scaleY(${player.dashCooldown / CONFIG.DASH_COOLDOWN})`;
+
+    if (input.dashQueued) {
+      input.dashQueued = false;
+      if (player.dashCooldown <= 0 && player.stamina >= 16) {
+        player.dashTimer = CONFIG.DASH_DURATION;
+        player.dashCooldown = CONFIG.DASH_COOLDOWN;
+        player.iFrameTimer = Math.max(player.iFrameTimer, CONFIG.IFRAME_DURATION);
+        player.stamina = Math.max(0, player.stamina - 18);
+        player.dashDir.set(worldDirX, 0, worldDirZ).normalize();
+        player.yaw = Math.atan2(player.dashDir.x, player.dashDir.z);
+        audio.playDash();
+        vfx.spawnBurst(
+          player.pos,
+          isInWaterSanctum(player.pos.x, player.pos.z) ? 0x67e8f9 : 0x7dd3fc,
+          12,
+          1.8,
+        );
+        if (isInWaterSanctum(player.pos.x, player.pos.z)) {
+          vfx.spawnWaterRipple(player.pos.x, WATER_ARENA.waterY, player.pos.z, 3.2);
+        }
+      }
+    }
+
+    const wantsSprint = input.dashHeld || (input.joyActive && mag > 0.88);
+    if (player.dashTimer > 0) {
+      player.dashTimer = Math.max(0, player.dashTimer - dt);
+      player.isSprinting = true;
+    } else if (mag > 0.08 && wantsSprint && player.stamina > 3) {
+      player.isSprinting = true;
+      player.stamina = Math.max(0, player.stamina - 22 * dt);
+    } else {
+      player.isSprinting = false;
+      player.stamina = Math.min(100, player.stamina + 20 * dt);
+    }
+
+    if (player.stamina < 99.5) {
+      staminaContainerEl?.classList.add('visible');
+      if (staminaFillEl) staminaFillEl.style.width = `${player.stamina}%`;
+    } else {
+      staminaContainerEl?.classList.remove('visible');
+    }
+
+    let moveSpeed = 0;
+    let moveX = 0;
+    let moveZ = 0;
+    if (player.dashTimer > 0) {
+      moveSpeed = CONFIG.DASH_SPEED;
+      moveX = player.dashDir.x * moveSpeed * dt;
+      moveZ = player.dashDir.z * moveSpeed * dt;
+    } else if (attackLungeSpeed > 0.01) {
+      moveSpeed = attackLungeSpeed;
+      moveX = Math.sin(player.yaw) * attackLungeSpeed * dt;
+      moveZ = Math.cos(player.yaw) * attackLungeSpeed * dt;
+    } else if (mag > 0.06 && player.attackTimer <= 0.14) {
+      const clampedMag = Math.min(1, mag);
+      moveSpeed = (player.isSprinting ? CONFIG.SPRINT_SPEED : CONFIG.WALK_SPEED) * clampedMag;
+      moveX = worldDirX * moveSpeed * dt;
+      moveZ = worldDirZ * moveSpeed * dt;
+      const targetYaw = Math.atan2(worldDirX, worldDirZ);
+      let diff = targetYaw - player.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      player.yaw += diff * Math.min(1, dt * 12);
+    }
+
+    if (moveSpeed > 0.01) {
+      const nextX = player.pos.x + moveX;
+      const nextZ = player.pos.z + moveZ;
+      const nextBridge = getBridgeHeight(nextX, nextZ);
+      const nextTerrain = getTerrainHeight(nextX, nextZ);
+      if (
+        nextBridge !== null ||
+        isInWaterSanctum(nextX, nextZ) ||
+        nextTerrain > CONFIG.LAKE_WATER_Y - 0.55
+      ) {
+        player.pos.x = clamp(nextX, -144, 144);
+        player.pos.z = clamp(nextZ, -144, 144);
+      }
+    }
+
+    for (let i = 0; i < world.colliders.length; i++) {
+      const c = world.colliders[i];
+      const dx = player.pos.x - c.x;
+      const dz = player.pos.z - c.z;
+      const minDist = CONFIG.PLAYER_RADIUS + c.r;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist && distSq > 0.00001) {
+        const dist = Math.sqrt(distSq);
+        const push = minDist - dist;
+        player.pos.x += (dx / dist) * push;
+        player.pos.z += (dz / dist) * push;
+      }
+    }
+
+    if (!storyState.sealBroken) {
+      const edx = player.pos.x - ECLIPSE_ARENA.x;
+      const edz = player.pos.z - ECLIPSE_ARENA.z;
+      const eDist = Math.hypot(edx, edz);
+      const barrierRad = ECLIPSE_ARENA.radius + 1.0;
+      if (eDist < barrierRad && eDist > 0.001) {
+        player.pos.x = ECLIPSE_ARENA.x + (edx / eDist) * barrierRad;
+        player.pos.z = ECLIPSE_ARENA.z + (edz / eDist) * barrierRad;
+        const defeatedCount = (storyState.shards.ember ? 1 : 0) + (storyState.shards.tide ? 1 : 0);
+        showSealToast(`Eclipse Seal Active — Defeat Kurogane & Mizuchi (${defeatedCount}/2)`, 2200);
+      }
+    }
+
+    // Rematch button visibility when standing near defeated Kurogane or Mizuchi arena
+    if (rematchBtn) {
+      const nearDeadKuro =
+        kurogane.dead &&
+        Math.hypot(player.pos.x - SHRINE_ARENA.x, player.pos.z - SHRINE_ARENA.z) < 18 &&
+        player.pos.y > 9.5;
+      const nearDeadMizu =
+        mizuchi.dead &&
+        Math.hypot(player.pos.x - WATER_ARENA.x, player.pos.z - WATER_ARENA.z) < 18;
+      rematchBtn.classList.toggle('visible', (nearDeadKuro || nearDeadMizu) && storyState.endingMode === 'NONE');
+    }
+
+    const groundY = getWalkableHeight(player.pos.x, player.pos.z);
+    if (player.onGround) {
+      player.coyoteTimer = CONFIG.COYOTE_TIME;
+      if (player.pos.y - groundY > 0.45) {
+        player.onGround = false;
+      } else {
+        player.pos.y = groundY;
+        player.vel.y = 0;
+      }
+    } else {
+      player.coyoteTimer = Math.max(0, player.coyoteTimer - dt);
+    }
+
+    if (input.jumpQueued) {
+      input.jumpQueued = false;
+      if (player.coyoteTimer > 0) {
+        player.vel.y = CONFIG.JUMP_VELOCITY;
+        player.onGround = false;
+        player.coyoteTimer = 0;
+        audio.playJump();
+        vfx.spawnBurst(player.pos, 0xe2e8f0, 6, 1.1);
+      }
+    }
+
+    if (!player.onGround) {
+      player.vel.y = Math.max(-45, player.vel.y + CONFIG.GRAVITY * dt);
+      player.pos.y += player.vel.y * dt;
+      if (player.vel.y <= 0 && player.pos.y <= groundY) {
+        const impact = player.vel.y;
+        player.pos.y = groundY;
+        player.vel.y = 0;
+        player.onGround = true;
+        if (impact < -4.5) {
+          player.landTimer = 0.22;
+          player.landStrength = clamp(-impact / 18.0, 0.35, 1.0);
+        }
+        if (impact < -8) {
+          audio.playLand();
+          vfx.spawnBurst(player.pos, 0xcbd5e1, 6, 1.2);
+          if (isInWaterSanctum(player.pos.x, player.pos.z)) {
+            vfx.spawnWaterRipple(player.pos.x, WATER_ARENA.waterY, player.pos.z, 2.8);
+          }
+        }
+      }
+    }
+
+    // Articulated AAA Hero Animation (pelvis/torso separation, 3-phase swordplay, smooth damping)
+    const locoSpeed = player.attackTimer > 0 ? 0 : moveSpeed;
+    const speedNorm = clamp(locoSpeed / CONFIG.SPRINT_SPEED, 0, 1);
+    player.animTime += dt * (2.6 + speedNorm * 10.2);
+
+    const rig = player.rig;
+    playerAnimator.update(rig, {
+      dt,
+      elapsed,
+      animTime: player.animTime,
+      speedNorm,
+      isSprinting: player.isSprinting,
+      onGround: player.onGround,
+      velY: player.vel.y,
+      dashTimer: player.dashTimer,
+      dashDuration: CONFIG.DASH_DURATION,
+      landTimer: player.landTimer,
+      landStrength: player.landStrength,
+      attackTimer: player.attackTimer,
+      attackDuration: player.attackDuration,
+      comboStep: player.comboStep,
+      comboWindow: player.comboWindow,
+      attackKind: player.attackKind,
+      inCombat: !!getActiveBoss(),
+    });
+
+    if (player.onGround && speedNorm > 0.16 && player.dashTimer <= 0) {
+      const stepCycle = Math.floor(player.animTime / Math.PI);
+      if (stepCycle !== player.lastStepCycle) {
+        player.lastStepCycle = stepCycle;
+        const surf = getSurfaceType(player.pos.x, player.pos.z);
+        audio.playFootstep(surf, player.isSprinting);
+        if (surf === 'water') {
+          vfx.spawnWaterRipple(player.pos.x, WATER_ARENA.waterY, player.pos.z, 1.8);
+        }
+      }
+    }
+
+    rig.group.position.copy(player.pos);
+    rig.group.rotation.y = player.yaw;
+
+    const h = Math.max(0, player.pos.y - groundY);
+    const sc = clamp(1 - h * 0.09, 0.45, 1);
+    rig.contactShadow.position.set(player.pos.x, groundY + 0.05, player.pos.z);
+    rig.contactShadow.scale.setScalar(sc);
+    (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.34 * sc;
+  }
+
+  function updateCamera(dt: number) {
+    const targetFov = player.dashTimer > 0 ? CONFIG.DASH_FOV : CONFIG.BASE_FOV;
+    if (Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov = lerp(camera.fov, targetFov, Math.min(1, dt * 12));
+      camera.updateProjectionMatrix();
+    }
+
+    _lookTarget.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.target.lerp(_lookTarget, Math.min(1, dt * 14));
+
+    const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
+    const dirY = Math.sin(camState.pitch);
+    const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
+
+    let allowedDist = camState.distance;
+    for (let s = 1; s <= 6; s++) {
+      const testDist = (camState.distance * s) / 6;
+      const tx = camState.target.x + dirX * testDist;
+      const ty = camState.target.y + dirY * testDist;
+      const tz = camState.target.z + dirZ * testDist;
+      if (ty < getTerrainHeight(tx, tz) + 0.55) {
+        allowedDist = Math.max(2.2, (camState.distance * (s - 0.5)) / 6);
+        break;
+      }
+    }
+
+    camState.currentDist = lerp(camState.currentDist, allowedDist, Math.min(1, dt * 12));
+
+    let camX = camState.target.x + dirX * camState.currentDist;
+    let camY = camState.target.y + dirY * camState.currentDist;
+    let camZ = camState.target.z + dirZ * camState.currentDist;
+    const floorY = getTerrainHeight(camX, camZ) + 0.45;
+    if (camY < floorY) camY = floorY;
+
+    if (vfx.cameraShake > 0.005) {
+      camX += (Math.random() - 0.5) * vfx.cameraShake;
+      camY += (Math.random() - 0.5) * vfx.cameraShake;
+      camZ += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.8);
+    }
+
+    camera.position.set(camX, camY, camZ);
+    const lookUpOffset = camState.pitch < 0 ? -camState.pitch * 3.2 : 0;
+    camera.lookAt(camState.target.x, camState.target.y + lookUpOffset, camState.target.z);
+  }
+
+  function updateAtmosphereAndWorld(dt: number, elapsed: number) {
+    const targetSunset = isSunset ? 1 : 0;
+    const vaelorIntroEclipse = bossIntro.active && bossIntro.bossId === 'vaelor' ? 0.85 : 0;
+    const vaelorDeathEclipse =
+      bossDeath.active && bossDeath.bossId === 'vaelor' && bossDeath.timer < 3.9 ? 1 : 0;
+    const targetEclipse = Math.max(
+      vaelor.engaged && vaelor.phase === 2 && !vaelor.dead ? 1 : 0,
+      vaelorIntroEclipse,
+      vaelorDeathEclipse,
+    );
+    const targetAurora = storyState.worldRestored ? 1 : 0;
+
+    atmoBlend = lerp(atmoBlend, targetSunset, Math.min(1, dt * 2.5));
+    eclipseAtmoBlend = lerp(eclipseAtmoBlend, targetEclipse, Math.min(1, dt * 1.8));
+    auroraAtmoBlend = lerp(auroraAtmoBlend, targetAurora, Math.min(1, dt * 1.2));
+
+    _baseZ.copy(ATMOSPHERE.day.zenith).lerp(ATMOSPHERE.sunset.zenith, atmoBlend);
+    _baseH.copy(ATMOSPHERE.day.horizon).lerp(ATMOSPHERE.sunset.horizon, atmoBlend);
+    _baseS.copy(ATMOSPHERE.day.sunColor).lerp(ATMOSPHERE.sunset.sunColor, atmoBlend);
+    _baseF.copy(ATMOSPHERE.day.fogColor).lerp(ATMOSPHERE.sunset.fogColor, atmoBlend);
+    _baseHS.copy(ATMOSPHERE.day.hemiSky).lerp(ATMOSPHERE.sunset.hemiSky, atmoBlend);
+    _baseHG.copy(ATMOSPHERE.day.hemiGround).lerp(ATMOSPHERE.sunset.hemiGround, atmoBlend);
+    _baseDC.copy(ATMOSPHERE.day.dirColor).lerp(ATMOSPHERE.sunset.dirColor, atmoBlend);
+    _baseSD.copy(ATMOSPHERE.day.sunDir).lerp(ATMOSPHERE.sunset.sunDir, atmoBlend);
+    _baseMN.copy(ATMOSPHERE.day.mtnNear).lerp(ATMOSPHERE.sunset.mtnNear, atmoBlend);
+    _baseMF.copy(ATMOSPHERE.day.mtnFar).lerp(ATMOSPHERE.sunset.mtnFar, atmoBlend);
+    let dirInt = lerp(ATMOSPHERE.day.dirIntensity, ATMOSPHERE.sunset.dirIntensity, atmoBlend);
+
+    if (eclipseAtmoBlend > 0.005) {
+      _baseZ.lerp(ATMOSPHERE.eclipse.zenith, eclipseAtmoBlend);
+      _baseH.lerp(ATMOSPHERE.eclipse.horizon, eclipseAtmoBlend);
+      _baseS.lerp(ATMOSPHERE.eclipse.sunColor, eclipseAtmoBlend);
+      _baseF.lerp(ATMOSPHERE.eclipse.fogColor, eclipseAtmoBlend);
+      _baseHS.lerp(ATMOSPHERE.eclipse.hemiSky, eclipseAtmoBlend);
+      _baseHG.lerp(ATMOSPHERE.eclipse.hemiGround, eclipseAtmoBlend);
+      _baseDC.lerp(ATMOSPHERE.eclipse.dirColor, eclipseAtmoBlend);
+      _baseMN.lerp(ATMOSPHERE.eclipse.mtnNear, eclipseAtmoBlend);
+      _baseMF.lerp(ATMOSPHERE.eclipse.mtnFar, eclipseAtmoBlend);
+      dirInt = lerp(dirInt, ATMOSPHERE.eclipse.dirIntensity, eclipseAtmoBlend);
+    }
+    if (auroraAtmoBlend > 0.005) {
+      _baseZ.lerp(ATMOSPHERE.aurora.zenith, auroraAtmoBlend);
+      _baseH.lerp(ATMOSPHERE.aurora.horizon, auroraAtmoBlend);
+      _baseS.lerp(ATMOSPHERE.aurora.sunColor, auroraAtmoBlend);
+      _baseF.lerp(ATMOSPHERE.aurora.fogColor, auroraAtmoBlend);
+      _baseHS.lerp(ATMOSPHERE.aurora.hemiSky, auroraAtmoBlend);
+      _baseHG.lerp(ATMOSPHERE.aurora.hemiGround, auroraAtmoBlend);
+      _baseDC.lerp(ATMOSPHERE.aurora.dirColor, auroraAtmoBlend);
+      _baseSD.lerp(ATMOSPHERE.aurora.sunDir, auroraAtmoBlend);
+      _baseMN.lerp(ATMOSPHERE.aurora.mtnNear, auroraAtmoBlend);
+      _baseMF.lerp(ATMOSPHERE.aurora.mtnFar, auroraAtmoBlend);
+      dirInt = lerp(dirInt, ATMOSPHERE.aurora.dirIntensity, auroraAtmoBlend);
+    }
+
+    skyMat.uniforms.uZenith.value.copy(_baseZ);
+    skyMat.uniforms.uHorizon.value.copy(_baseH);
+    skyMat.uniforms.uSunColor.value.copy(_baseS);
+    skyMat.uniforms.uSunDir.value.copy(_baseSD).normalize();
+    (scene.fog as THREE.FogExp2).color.copy(_baseF);
+    hemiLight.color.copy(_baseHS);
+    hemiLight.groundColor.copy(_baseHG);
+    sunLight.color.copy(_baseDC);
+    sunLight.intensity = dirInt;
+    world.mountainMatNear.color.copy(_baseMN);
+    world.mountainMatFar.color.copy(_baseMF);
+
+    const sunDir = skyMat.uniforms.uSunDir.value;
+    sunLight.position.set(
+      player.pos.x + sunDir.x * 52,
+      player.pos.y + sunDir.y * 52,
+      player.pos.z + sunDir.z * 52,
+    );
+    sunLight.target.position.copy(player.pos);
+
+    // Position cool sky rim-light opposite the sun for anime rim highlights
+    rimLight.color.copy(_baseHS);
+    rimLight.position.set(
+      player.pos.x - sunDir.x * 36,
+      player.pos.y + 22,
+      player.pos.z - sunDir.z * 36,
+    );
+    rimLight.target.position.copy(player.pos);
+
+    // Sync animated water & vibrant grass shaders with live sky/sun uniforms
+    world.lakeWaterMat.uniforms.uTime.value = elapsed;
+    world.lakeWaterMat.uniforms.uSkyColor.value.copy(_baseH);
+    world.lakeWaterMat.uniforms.uSunColor.value.copy(_baseS);
+    world.lakeWaterMat.uniforms.uSunDir.value.copy(sunDir);
+
+    world.sanctumWaterMat.uniforms.uTime.value = elapsed;
+    world.sanctumWaterMat.uniforms.uSkyColor.value.copy(_baseH);
+    world.sanctumWaterMat.uniforms.uSunColor.value.copy(_baseS);
+    world.sanctumWaterMat.uniforms.uSunDir.value.copy(sunDir);
+
+    world.grassMat.uniforms.uTime.value = elapsed;
+    world.grassMat.uniforms.uSunColor.value.copy(_baseS);
+
+    const sealOvercharge = sealCutscene.active && sealCutscene.timer < 5.6;
+    const reclaimedCount =
+      (storyState.shards.ember ? 1 : 0) +
+      (storyState.shards.tide ? 1 : 0) +
+      (storyState.shards.eclipse ? 1 : 0);
+
+    // Upgraded Multi-Tiered Floating Celestial Monolith & 3 Gyroscopic Rune Rings
+    world.monolithGroup.position.y = getTerrainHeight(0, 0) + 4.4 + Math.sin(elapsed * 2.0) * 0.28;
+    world.monolithGroup.rotation.y =
+      elapsed * (sealOvercharge ? 3.2 : storyState.worldRestored ? 0.95 : 0.42);
+
+    world.monolithRings[0].rotation.z = elapsed * (sealOvercharge ? 4.4 : 0.95);
+    world.monolithRings[1].rotation.x = elapsed * (sealOvercharge ? 3.6 : 0.72);
+    world.monolithRings[1].rotation.y = elapsed * (sealOvercharge ? 1.8 : 0.35);
+    if (world.monolithRings[2]) {
+      world.monolithRings[2].rotation.z = -elapsed * (sealOvercharge ? 3.1 : 0.58);
+      world.monolithRings[2].rotation.x = -0.58 + Math.sin(elapsed * 0.65) * 0.24;
+    }
+
+    // 4 Floating Buttress Prisms gently counter-bob around the central spire
+    for (let i = 0; i < world.monolithButtresses.length; i++) {
+      const bp = world.monolithButtresses[i];
+      bp.position.y =
+        (bp.userData.baseY as number) +
+        Math.sin(elapsed * (sealOvercharge ? 7.5 : 2.4) + i * Math.PI * 0.5) * 0.26;
+    }
+
+    // Pulsing Inner Starlight Core
+    const corePulse = 1.0 + Math.sin(elapsed * (sealOvercharge ? 18 : 3.6)) * 0.14;
+    world.monolithInnerCore.scale.set(0.7 * corePulse, 1.85 * corePulse, 0.7 * corePulse);
+    (world.monolithInnerCore.material as THREE.MeshBasicMaterial).color.setHex(
+      sealOvercharge || storyState.worldRestored ? 0xfef08a : 0xe0f2fe,
+    );
+
+    (['ember', 'tide', 'eclipse'] as const).forEach((k) => {
+      const sm = world.monolithShardMeshes[k];
+      const a = sm.userData.baseAngle + elapsed * (sealOvercharge ? 5.2 : 1.35);
+      const orbitR = sealOvercharge ? 2.0 : 2.55;
+      sm.position.set(Math.cos(a) * orbitR, Math.sin(elapsed * 2.2 + a) * 0.45, Math.sin(a) * orbitR);
+      sm.rotation.y = elapsed * 2.5;
+      const mat = sm.material as THREE.MeshBasicMaterial;
+      if (storyState.shards[k]) {
+        mat.color.setHex(sm.userData.litColor);
+        mat.opacity = 1.0;
+      } else {
+        mat.color.setHex(0x475569);
+        mat.opacity = 0.35;
+      }
+    });
+
+    const crystalMat = world.monolithCrystalMesh.material as THREE.MeshPhysicalMaterial;
+    if (sealOvercharge) {
+      crystalMat.color.setHex(0xfef08a);
+      crystalMat.emissive.setHex(0xfde047);
+      crystalMat.emissiveIntensity = 1.35;
+    } else if (storyState.worldRestored) {
+      crystalMat.color.setHex(0xfef08a);
+      crystalMat.emissive.setHex(0xf59e0b);
+      crystalMat.emissiveIntensity = 1.05;
+    } else {
+      crystalMat.color.setHex(0x38bdf8);
+      crystalMat.emissive.setHex(0x0284c7);
+      crystalMat.emissiveIntensity = 0.72 + reclaimedCount * 0.16;
+    }
+
+    // Dynamic Skyward Aether Beacon scaling with reclaimed shards
+    const beaconMat = world.monolithBeacon.material as THREE.MeshBasicMaterial;
+    const beaconTargetOp = sealOvercharge
+      ? 0.58
+      : storyState.worldRestored
+        ? 0.48
+        : 0.1 + reclaimedCount * 0.12;
+    beaconMat.opacity = beaconTargetOp + Math.sin(elapsed * 3.0) * 0.03;
+    beaconMat.color.setHex(
+      sealOvercharge || storyState.worldRestored ? 0xfef08a : reclaimedCount >= 2 ? 0xbae6fd : 0x7dd3fc,
+    );
+
+    // Animate Solace Haven Village & Scenic Valley Landmarks
+    world.village.update(dt, elapsed, player.pos);
+    world.updateLandmarks(dt, elapsed);
+
+    world.shrineRuneRing.rotation.y = elapsed * (kurogane.engaged ? 0.55 : 0.12);
+    world.waterRuneRing.rotation.y = -elapsed * (mizuchi.engaged ? 0.65 : 0.14);
+    world.eclipseRuneRing.rotation.y = elapsed * (vaelor.engaged ? 0.7 : 0.15);
+
+    if (world.eclipseBarrierMesh.visible) {
+      world.eclipseBarrierMesh.rotation.y = elapsed * (sealCutscene.active ? 1.4 : 0.25);
+      const bMat = world.eclipseBarrierMesh.material as THREE.MeshBasicMaterial;
+      if (sealCutscene.active && sealCutscene.timer > 3.45) {
+        bMat.color.setHex(Math.sin(elapsed * 45) > 0 ? 0xfef08a : 0xe879f9);
+        bMat.opacity = 0.42 + Math.sin(elapsed * 42) * 0.16;
+      } else {
+        bMat.color.setHex(0xc084fc);
+        bMat.opacity = 0.2 + Math.sin(elapsed * 2.6) * 0.06;
+      }
+    }
+
+    // Gentle drift for Sakura Petals
+    {
+      const pAttr = world.sakuraPetals.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pAttr.count; i++) {
+        let y = pAttr.getY(i) - dt * 1.1;
+        let x = pAttr.getX(i) + Math.sin(elapsed * 1.4 + i) * dt * 0.6;
+        if (y < SHRINE_ARENA.plateauY + 0.3) {
+          y = SHRINE_ARENA.plateauY + 14.5;
+          x = SHRINE_ARENA.x + ((i * 7.3) % 40) - 20;
+        }
+        pAttr.setXY(i, x, y);
+      }
+      pAttr.needsUpdate = true;
+    }
+
+    // Falling Monsoon Rain during Mizuchi Phase 2
+    if (world.monsoonRain.visible) {
+      const rAttr = world.monsoonRain.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < rAttr.count; i++) {
+        let y = rAttr.getY(i) - dt * 16.0;
+        if (y < WATER_ARENA.waterY) y = WATER_ARENA.waterY + 18.0;
+        rAttr.setY(i, y);
+      }
+      rAttr.needsUpdate = true;
+    }
+
+    if (world.goldenFireflies.visible) {
+      const pos = world.goldenFireflies.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) + dt * 0.75;
+        if (y > 24) y = 1.5;
+        pos.setY(i, y);
+      }
+      pos.needsUpdate = true;
+    }
+
+    for (let i = 0; i < world.clouds.length; i++) {
+      world.clouds[i].position.x += world.clouds[i].userData.speed * dt;
+      if (world.clouds[i].position.x > 205) world.clouds[i].position.x = -205;
+    }
+
+    world.ambientParticles.position.x = Math.sin(elapsed * 0.25) * 4.0;
+    world.ambientParticles.position.y = Math.sin(elapsed * 0.6) * 0.8;
+  }
+
+  // Initial UI & Launch Opening Awakening Cutscene
+  updatePlayerHPUI();
+  updateShardHUD();
+  startOpeningIntro();
+
+  if (!isSoftwareGl) {
+    renderer.compile(scene, camera);
+  }
+
+  // =========================================================================
+  // 6. MAIN LOOP WITH SOFTWARE-WEBGL PACING SUPPORT
+  // =========================================================================
+  let disposed = false;
+  let frameId = 0;
+
+  function afterDraw(cb: () => void) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        frameId = window.setTimeout(cb, 80);
+      }
+    };
+    frameId = window.setTimeout(poll, 5);
+  }
+
+  function scheduleNext() {
+    if (disposed) return;
+    if (isSoftwareGl) afterDraw(tick);
+    else frameId = requestAnimationFrame(tick);
+  }
+
+  function tick() {
+    if (disposed) return;
+    const rawDt = Math.min(clock.getDelta(), 0.05);
+    const elapsed = clock.elapsedTime;
+
+    if (vfx.hitStopTimer > 0) {
+      vfx.hitStopTimer -= rawDt;
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    const onProjectileHit = (pr: { mesh: THREE.Mesh; hitBoss: boolean }) => {
+      const active = getActiveBoss();
+      if (!pr.hitBoss && active) {
+        if (Math.hypot(pr.mesh.position.x - active.pos.x, pr.mesh.position.z - active.pos.z) < 2.9) {
+          pr.hitBoss = true;
+          damageBoss(active, 45, true);
+        }
+      }
+    };
+
+    if (storyState.endingMode === 'SLOWMO') {
+      storyState.endingTimer -= rawDt;
+      const slowDt = rawDt * 0.22;
+      vfx.update(slowDt, onProjectileHit);
+      updateCamera(slowDt);
+      updateAtmosphereAndWorld(slowDt, elapsed);
+      if (storyState.endingTimer <= 0) {
+        storyState.endingMode = 'CUTSCENE';
+        storyState.endingTimer = 6.5;
+        storyState.cutsceneStartCam.copy(camera.position);
+        const py = getTerrainHeight(0, 7.5);
+        player.pos.set(0, py, 7.5);
+        player.yaw = Math.PI;
+        player.rig.group.position.copy(player.pos);
+        player.rig.group.rotation.y = player.yaw;
+        audio.playRestorationSwell();
+        audio.setMusicTrack('ending');
+      }
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (storyState.endingMode === 'CUTSCENE') {
+      storyState.endingTimer -= rawDt;
+      const progress = clamp(1.0 - storyState.endingTimer / 6.5, 0, 1);
+      const smoothP = progress * progress * (3 - 2 * progress);
+
+      _endCamPos.set(0, getTerrainHeight(0, 0) + 8.2, 20.5);
+      camera.position.lerpVectors(storyState.cutsceneStartCam, _endCamPos, smoothP);
+      camera.position.y += Math.sin(smoothP * Math.PI) * 26.0;
+      camera.lookAt(0, getTerrainHeight(0, 0) + 4.4, 0);
+
+      if (progress > 0.55 && !storyState.worldRestored) {
+        storyState.worldRestored = true;
+        world.goldenFireflies.visible = true;
+        vfx.spawnBurst(new THREE.Vector3(0, getTerrainHeight(0, 0) + 4.4, 0), 0xfef08a, 40, 5.5);
+      }
+
+      vfx.update(rawDt, onProjectileHit);
+      updateAtmosphereAndWorld(rawDt, elapsed);
+      if (storyState.endingTimer <= 0) showEndingCard();
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (storyState.endingMode === 'CARD') {
+      const ang = elapsed * 0.18;
+      const py = getTerrainHeight(0, 0);
+      camera.position.set(Math.sin(ang) * 19.5, py + 7.8, Math.cos(ang) * 19.5);
+      camera.lookAt(0, py + 4.4, 0);
+      vfx.update(rawDt, onProjectileHit);
+      updateAtmosphereAndWorld(rawDt, elapsed);
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (openingIntro.active) {
+      updateOpeningIntro(rawDt, elapsed);
+      vfx.update(rawDt, onProjectileHit);
+      updateAtmosphereAndWorld(rawDt, elapsed);
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (bossDeath.active) {
+      updateBossDeathCutscene(rawDt, elapsed);
+      vfx.update(rawDt, onProjectileHit);
+      updateAtmosphereAndWorld(rawDt, elapsed);
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (sealCutscene.active) {
+      updateSealShatterCutscene(rawDt, elapsed);
+      vfx.update(rawDt, onProjectileHit);
+      updateAtmosphereAndWorld(rawDt, elapsed);
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (bossIntro.active) {
+      updateBossIntro(rawDt, elapsed);
+      vfx.update(rawDt, onProjectileHit);
+      updateAtmosphereAndWorld(rawDt, elapsed);
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
+
+    if (sealCutscene.pendingDelay > 0) {
+      sealCutscene.pendingDelay -= rawDt;
+      if (sealCutscene.pendingDelay <= 0) {
+        startSealShatterCutscene();
+        updateSealShatterCutscene(rawDt, elapsed);
+        vfx.update(rawDt, onProjectileHit);
+        updateAtmosphereAndWorld(rawDt, elapsed);
+        renderer.render(scene, camera);
+        scheduleNext();
+        return;
+      }
+    }
+
+    const bossCtx = getBossContext();
+    updatePlayer(rawDt, elapsed);
+    updateVillageInteractions(rawDt);
+    updateKurogane(kurogane, rawDt, elapsed, bossCtx);
+    updateMizuchi(mizuchi, rawDt, elapsed, bossCtx);
+    updateVaelor(vaelor, rawDt, elapsed, bossCtx);
+    vfx.update(rawDt, onProjectileHit);
+    if (!bossIntro.active && !bossDeath.active && !openingIntro.active && !sealCutscene.active) {
+      updateCamera(rawDt);
+    }
+    updateAtmosphereAndWorld(rawDt, elapsed);
+    renderer.render(scene, camera);
+    scheduleNext();
+  }
+
+  tick();
+
+  return () => {
+    disposed = true;
+    cleanupSealCutsceneVisuals();
+    cleanupBossDeathVisuals();
+    closeNpcDialogue();
+    document.body.classList.remove('boss-cutscene-active');
+    rpgDialogueBoxEl?.classList.remove('visible', 'interactive');
+    document.getElementById('interact-prompt-btn')?.classList.remove('visible');
+    cancelAnimationFrame(frameId);
+    window.clearTimeout(frameId);
+    if (sealToastTimeout !== null) window.clearTimeout(sealToastTimeout);
+    if (victoryBannerTimeout !== null) window.clearTimeout(victoryBannerTimeout);
+    cleanups.forEach((fn) => fn());
+    audio.dispose();
+    vfx.dispose();
+    toonGradientMap.dispose();
+    renderer.dispose();
+  };
+}
