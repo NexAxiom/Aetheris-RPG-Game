@@ -58,11 +58,39 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
-export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
+export interface CharacterStatusSnapshot {
+  hp: number;
+  maxHp: number;
+  stamina: number;
+  maxStamina: number;
+  shards: { ember: boolean; tide: boolean; eclipse: boolean };
+  bossesDefeated: number;
+  damageTaken: number;
+  comboDamages: [number, number, number];
+  skillDamage: number;
+  skillCooldown: number;
+  weaponName: string;
+  weaponLevel: number;
+  weaponMaxLevel: number;
+  talents: {
+    normalAttackLevel: number;
+    skillAttackLevel: number;
+    healthLevel: number;
+  };
+}
+
+export interface AetherisEngineHandle {
+  dispose: () => void;
+  setMenuPaused: (paused: boolean) => void;
+  getCharacterSnapshot: () => CharacterStatusSnapshot;
+}
+
+export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineHandle {
   const isSoftwareGl = detectSoftwareWebGL();
   const rng = createRNG(20261212);
   const audio = new AudioEngine();
   const clock = new THREE.Clock();
+  let menuPaused = false;
 
   // =========================================================================
   // 1. RENDERER, ROOM ENVIRONMENT, LIGHTING & SKY DOME
@@ -72,10 +100,28 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
     antialias: !isSoftwareGl,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(
-    isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO),
-  );
-  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  const getViewportSize = () => {
+    const vv = window.visualViewport;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width || vv?.width || window.innerWidth));
+    const h = Math.max(1, Math.round(rect.height || vv?.height || window.innerHeight));
+    return { w, h };
+  };
+
+  let lastViewportW = 0;
+  let lastViewportH = 0;
+  let lastDpr = 0;
+
+  const initSize = getViewportSize();
+  const initDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO);
+  renderer.setPixelRatio(initDpr);
+  // IMPORTANT: pass updateStyle=false so CSS `width: 100%; height: 100%` always governs fullscreen layout
+  renderer.setSize(initSize.w, initSize.h, false);
+  lastViewportW = initSize.w;
+  lastViewportH = initSize.h;
+  lastDpr = initDpr;
+
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -92,10 +138,23 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
 
   const camera = new THREE.PerspectiveCamera(
     CONFIG.BASE_FOV,
-    window.innerWidth / window.innerHeight,
+    initSize.w / initSize.h,
     0.2,
     720,
   );
+
+  const syncViewportSize = (force = false) => {
+    const { w, h } = getViewportSize();
+    const dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO);
+    if (!force && w === lastViewportW && h === lastViewportH && dpr === lastDpr) return;
+    lastViewportW = w;
+    lastViewportH = h;
+    lastDpr = dpr;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+  };
 
   const toonGradientMap = createToonGradientMap();
 
@@ -1566,9 +1625,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
 
   // Bind all event listeners cleanly with teardown support
   const cleanups: (() => void)[] = [];
-  const listen = <K extends keyof WindowEventMap>(
-    target: Window | HTMLElement,
-    type: K,
+  const listen = (
+    target: EventTarget,
+    type: string,
     handler: (ev: Event) => void,
     options?: AddEventListenerOptions,
   ) => {
@@ -1636,6 +1695,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
     canvas,
     'touchstart',
     (ev) => {
+      if (menuPaused) return;
       const e = ev as TouchEvent;
       e.preventDefault();
       unlockAudio();
@@ -1738,6 +1798,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
   let mouseLastY = 0;
 
   listen(canvas, 'mousedown', (ev) => {
+    if (menuPaused) return;
     const e = ev as MouseEvent;
     mouseDragging = true;
     mouseMoved = false;
@@ -1746,7 +1807,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
   });
 
   listen(window, 'mousemove', (ev) => {
-    if (!mouseDragging) return;
+    if (!mouseDragging || menuPaused) return;
     const e = ev as MouseEvent;
     const dx = e.clientX - mouseLastX;
     const dy = e.clientY - mouseLastY;
@@ -1765,6 +1826,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
     btnSkill.classList.remove('active');
     input.dashHeld = false;
     if (
+      !menuPaused &&
       mouseDragging &&
       !mouseMoved &&
       e.target === canvas &&
@@ -1783,6 +1845,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
     canvas,
     'wheel',
     (ev) => {
+      if (menuPaused) return;
       const e = ev as WheelEvent;
       camState.distance = clamp(camState.distance + e.deltaY * 0.006, 4.5, 16.0);
     },
@@ -1790,6 +1853,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
   );
 
   listen(window, 'keydown', (ev) => {
+    if (menuPaused) return;
     const e = ev as KeyboardEvent;
     if (e.repeat) return;
     if (openingIntro.active) {
@@ -1919,14 +1983,34 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
     });
   }
 
-  listen(window, 'resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setPixelRatio(
-      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO),
-    );
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
+  const viewportSyncTimers: number[] = [];
+  const scheduleViewportSync = () => {
+    syncViewportSize(true);
+    // Android Chrome & iOS Safari finish fullscreen / URL-bar transitions ~100-350ms after the event fires
+    [80, 220, 420].forEach((delay) => {
+      const id = window.setTimeout(() => {
+        if (!disposed) syncViewportSize(true);
+      }, delay);
+      viewportSyncTimers.push(id);
+    });
+  };
+
+  listen(window, 'resize', scheduleViewportSync);
+  listen(window, 'orientationchange', scheduleViewportSync);
+  listen(document, 'fullscreenchange', scheduleViewportSync);
+  listen(document, 'webkitfullscreenchange', scheduleViewportSync);
+  if (window.visualViewport) {
+    listen(window.visualViewport, 'resize', scheduleViewportSync);
+    listen(window.visualViewport, 'scroll', () => syncViewportSize());
+  }
+
+  let canvasResizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    canvasResizeObserver = new ResizeObserver(() => {
+      if (!disposed) syncViewportSize();
+    });
+    canvasResizeObserver.observe(canvas);
+  }
 
   // =========================================================================
   // 5. UPDATE LOOPS (PLAYER, CAMERA, ATMOSPHERE & MAIN TICK)
@@ -4049,8 +4133,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
 
   function tick() {
     if (disposed) return;
+    // Zero-cost per-frame viewport check guarantees 100% fullscreen coverage on all mobile browsers
+    syncViewportSize();
     const rawDt = Math.min(clock.getDelta(), 0.05);
     const elapsed = clock.elapsedTime;
+
+    if (menuPaused) {
+      renderer.render(scene, camera);
+      scheduleNext();
+      return;
+    }
 
     if (vfx.hitStopTimer > 0) {
       vfx.hitStopTimer -= rawDt;
@@ -4194,8 +4286,56 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
 
   tick();
 
-  return () => {
+  const setMenuPaused = (paused: boolean) => {
+    menuPaused = paused;
+    if (paused) {
+      input.keys = {};
+      input.jumpQueued = false;
+      input.dashQueued = false;
+      input.dashHeld = false;
+      input.attackQueued = false;
+      input.skillQueued = false;
+      input.camTouchId = null;
+      mouseDragging = false;
+      resetJoystick();
+    } else {
+      clock.getDelta();
+      syncViewportSize(true);
+    }
+  };
+
+  const getCharacterSnapshot = (): CharacterStatusSnapshot => {
+    const bossesDefeated =
+      (storyState.shards.ember ? 1 : 0) +
+      (storyState.shards.tide ? 1 : 0) +
+      (storyState.shards.eclipse ? 1 : 0);
+    return {
+      hp: Math.ceil(player.hp),
+      maxHp: player.maxHp,
+      stamina: Math.round(player.stamina),
+      maxStamina: 100,
+      shards: { ...storyState.shards },
+      bossesDefeated,
+      damageTaken: Math.round(storyState.damageTaken),
+      comboDamages: [16, 20, 34],
+      skillDamage: 45,
+      skillCooldown: 4.2,
+      weaponName: 'Aetheris Katana',
+      weaponLevel: 1,
+      weaponMaxLevel: 20,
+      talents: {
+        normalAttackLevel: 1,
+        skillAttackLevel: 1,
+        healthLevel: 1,
+      },
+    };
+  };
+
+  const dispose = () => {
     disposed = true;
+    viewportSyncTimers.forEach((id) => window.clearTimeout(id));
+    viewportSyncTimers.length = 0;
+    canvasResizeObserver?.disconnect();
     cleanupSealCutsceneVisuals();
     cleanupBossDeathVisuals();
     closeNpcDialogue();
@@ -4211,5 +4351,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): () => void {
     vfx.dispose();
     toonGradientMap.dispose();
     renderer.dispose();
+  };
+
+  return {
+    dispose,
+    setMenuPaused,
+    getCharacterSnapshot,
   };
 }

@@ -123,8 +123,10 @@ export class VFXManager {
     this.projVec.project(this.camera);
     if (this.projVec.z > 1.0) return;
 
-    const sx = (this.projVec.x * 0.5 + 0.5) * window.innerWidth + (Math.random() - 0.5) * 26;
-    const sy = (-this.projVec.y * 0.5 + 0.5) * window.innerHeight + (Math.random() - 0.5) * 16;
+    const viewW = this.damageLayer.clientWidth || window.innerWidth;
+    const viewH = this.damageLayer.clientHeight || window.innerHeight;
+    const sx = (this.projVec.x * 0.5 + 0.5) * viewW + (Math.random() - 0.5) * 26;
+    const sy = (-this.projVec.y * 0.5 + 0.5) * viewH + (Math.random() - 0.5) * 16;
 
     const el = document.createElement('div');
     el.className = `dmg-num ${type}`;
@@ -142,8 +144,10 @@ export class VFXManager {
     this.projVec.project(this.camera);
     if (this.projVec.z > 1.0) return;
 
-    const sx = (this.projVec.x * 0.5 + 0.5) * window.innerWidth;
-    const sy = (-this.projVec.y * 0.5 + 0.5) * window.innerHeight;
+    const viewW = this.damageLayer.clientWidth || window.innerWidth;
+    const viewH = this.damageLayer.clientHeight || window.innerHeight;
+    const sx = (this.projVec.x * 0.5 + 0.5) * viewW;
+    const sy = (-this.projVec.y * 0.5 + 0.5) * viewH;
 
     const el = document.createElement('div');
     el.className = `dmg-num ${variant}`;

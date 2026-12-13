@@ -1,17 +1,80 @@
-import { useEffect, useRef } from 'react';
-import { createAetherisEngine } from './game/engine';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CharacterMenu } from './components/CharacterMenu';
+import {
+  AetherisEngineHandle,
+  CharacterStatusSnapshot,
+  createAetherisEngine,
+} from './game/engine';
+
+const DEFAULT_SNAPSHOT: CharacterStatusSnapshot = {
+  hp: 100,
+  maxHp: 100,
+  stamina: 100,
+  maxStamina: 100,
+  shards: { ember: false, tide: false, eclipse: false },
+  bossesDefeated: 0,
+  damageTaken: 0,
+  comboDamages: [20, 26, 42],
+  skillDamage: 52,
+  skillCooldown: 4.5,
+  weaponName: 'Aetheris Katana',
+  weaponLevel: 1,
+  weaponMaxLevel: 20,
+  talents: {
+    normalAttackLevel: 1,
+    skillAttackLevel: 1,
+    healthLevel: 1,
+  },
+};
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<AetherisEngineHandle | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState<CharacterStatusSnapshot>(DEFAULT_SNAPSHOT);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const dispose = createAetherisEngine(canvas);
+    const handle = createAetherisEngine(canvas);
+    engineRef.current = handle;
     return () => {
-      dispose();
+      engineRef.current = null;
+      handle.dispose();
     };
   }, []);
+
+  const openCharacterMenu = useCallback(() => {
+    if (document.body.classList.contains('boss-cutscene-active')) return;
+    const dialogue = document.getElementById('rpg-dialogue-box');
+    if (dialogue?.classList.contains('visible')) return;
+    const engine = engineRef.current;
+    if (engine) {
+      setSnapshot(engine.getCharacterSnapshot());
+      engine.setMenuPaused(true);
+    }
+    setMenuOpen(true);
+  }, []);
+
+  const closeCharacterMenu = useCallback(() => {
+    setMenuOpen(false);
+    engineRef.current?.setMenuPaused(false);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.code !== 'KeyC') return;
+      if (menuOpen) {
+        e.preventDefault();
+        closeCharacterMenu();
+      } else {
+        e.preventDefault();
+        openCharacterMenu();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen, openCharacterMenu, closeCharacterMenu]);
 
   return (
     <>
@@ -50,8 +113,29 @@ export default function App() {
           </div>
         </div>
 
-        {/* Top-Right: 2 Clean Circular Icon Buttons */}
+        {/* Top-Right: Character Menu + Clean Circular Utility Buttons */}
         <div id="top-right">
+          <button
+            id="character-menu-btn"
+            type="button"
+            className="char-hud-btn"
+            onClick={openCharacterMenu}
+            aria-label="Open Character Menu"
+            title="Character Menu (C)"
+          >
+            <svg
+              className="char-hud-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="8" r="3.8" />
+              <path d="M5.2 19.6c0-3.5 3-6.1 6.8-6.1s6.8 2.6 6.8 6.1" strokeLinecap="round" />
+            </svg>
+            <span className="char-hud-label">Character</span>
+          </button>
           <button id="sound-toggle" className="icon-circle-btn" aria-label="Toggle Sound">
             🔊
           </button>
@@ -196,6 +280,9 @@ export default function App() {
           <span className="btn-text">ATTACK</span>
         </div>
       </div>
+
+      {/* Interactive 3D Character, Talents & Weapon Menu */}
+      <CharacterMenu open={menuOpen} snapshot={snapshot} onClose={closeCharacterMenu} />
     </>
   );
 }
