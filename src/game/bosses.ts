@@ -2815,6 +2815,7 @@ export function damageVaelorBeamShield(
   vaelor.shieldStage = 0;
 
   const blastCenter = vaelor.pos.clone();
+  ctx.audio.stopVaelorChargeSfx();
   ctx.audio.playSealShatter();
   ctx.audio.playGuardBreak();
   ctx.audio.playEclipseBurst(true);
@@ -2848,6 +2849,7 @@ export function damageVaelorBeamShield(
 }
 
 export function resetVaelor(vaelor: VaelorBoss, ctx: BossContext) {
+  ctx.audio.stopVaelorChargeSfx();
   clearVaelorHazards(ctx.scene, vaelor);
   vaelor.engaged = false;
   vaelor.hp = vaelor.maxHp;
@@ -2979,7 +2981,7 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
         sb.struck = true;
         sb.ring.visible = false;
         sb.beamGroup.visible = true;
-        ctx.audio.playEclipseBurst(false);
+        ctx.audio.playVaelorSkyBeamStrike();
         ctx.vfx.triggerShake(0.2);
         ctx.vfx.spawnBurst(new THREE.Vector3(sb.x, ECLIPSE_ARENA.floorY + 0.65, sb.z), 0xfde047, 12, 2.4);
         ctx.vfx.spawnBurst(new THREE.Vector3(sb.x, ECLIPSE_ARENA.floorY + 1.0, sb.z), 0xe879f9, 10, 2.0);
@@ -3146,7 +3148,7 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
         vaelor.pos.z = ECLIPSE_ARENA.z;
         ctx.vfx.spawnBurst(vaelor.pos, 0xfde047, 16, 2.5);
         ctx.audio.playDash();
-        ctx.audio.playBossWindup();
+        ctx.audio.playVaelorBeamCharge();
 
         vaelor.state = 'BEAM_WINDUP';
         vaelor.beamWindupDuration = vaelor.phase === 2 ? 0.88 : 0.98;
@@ -3484,7 +3486,7 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       vaelor.shieldStage = 3;
       vaelor.stateTimer = 2.65;
       ctx.audio.playBossRoar();
-      ctx.audio.playBossWindup();
+      ctx.audio.playVaelorUltimateCharge();
       ctx.vfx.triggerShake(0.28);
       ctx.vfx.spawnBurst(
         new THREE.Vector3(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 11.0, ECLIPSE_ARENA.z),
@@ -3553,7 +3555,6 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       vaelor.ultThrown = false;
       vaelor.ultDetonated = false;
       ctx.audio.playBossRoar();
-      ctx.audio.playLaserHum();
     }
   } else if (vaelor.state === 'BEAM_ULTIMATE_CINEMATIC') {
     // STAGE 3B ANIMATION: 3-Beat Anime Cutscene — Gather High Above Hands -> Arch-Back Windup -> Overhead Hurl -> Cataclysm!
@@ -3628,7 +3629,7 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       // Beat 3 (1.30 -> 1.82s): Explosive full-body forward whip & overhead throw hurling the Energy Orb from high sky!
       if (!vaelor.ultThrown) {
         vaelor.ultThrown = true;
-        ctx.audio.playEclipseBurst(true);
+        ctx.audio.playVaelorUltimateThrow();
         ctx.audio.playSwordSwing(3);
         ctx.vfx.triggerShake(0.36);
         ctx.vfx.spawnBurst(

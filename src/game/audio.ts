@@ -29,7 +29,10 @@ export class AudioEngine {
     powerPunch?: AudioBuffer;
     hitTree?: AudioBuffer;
     respawnReveal?: AudioBuffer;
+    vaelorChargedLaser?: AudioBuffer;
+    vaelorLaserZap?: AudioBuffer;
   } = {};
+  private activeVaelorChargeSrc: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
   private bossBgmEl: HTMLAudioElement | null = null;
   private bossBgmSource: MediaElementAudioSourceNode | null = null;
   private bossBgmFailed = false;
@@ -124,7 +127,9 @@ export class AudioEngine {
         | 'eclipseBlast'
         | 'powerPunch'
         | 'hitTree'
-        | 'respawnReveal';
+        | 'respawnReveal'
+        | 'vaelorChargedLaser'
+        | 'vaelorLaserZap';
       url: string;
     }[] = [
       { key: 'slash', url: '/audio/sword-slash.mp3' },
@@ -135,6 +140,8 @@ export class AudioEngine {
       { key: 'powerPunch', url: '/audio/power-punch.mp3' },
       { key: 'hitTree', url: '/audio/hit-tree.mp3' },
       { key: 'respawnReveal', url: '/audio/respawn-reveal.mp3' },
+      { key: 'vaelorChargedLaser', url: '/audio/vaelor-charged-laser.mp3' },
+      { key: 'vaelorLaserZap', url: '/audio/vaelor-laser-zap.mp3' },
     ];
     files.forEach(({ key, url }) => {
       fetch(url)
@@ -161,7 +168,93 @@ export class AudioEngine {
     src.start(this.ctx.currentTime);
   }
 
+  private playSfxSlice(
+    buffer: AudioBuffer,
+    opts: {
+      volume?: number;
+      playbackRate?: number;
+      offsetRatio?: number;
+      durationRatio?: number;
+      maxPlaySec?: number;
+      fadeIn?: number;
+      fadeOut?: number;
+      lowpassHz?: number;
+      trackAsVaelorCharge?: boolean;
+    } = {},
+  ) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const rate = opts.playbackRate ?? 1.0;
+    const vol = opts.volume ?? 0.9;
+    const offset = Math.max(0, Math.min(buffer.duration - 0.05, buffer.duration * (opts.offsetRatio ?? 0)));
+    const rawSlice =
+      opts.durationRatio !== undefined
+        ? Math.min(buffer.duration - offset, buffer.duration * opts.durationRatio)
+        : buffer.duration - offset;
+    const playSec = Math.max(
+      0.06,
+      opts.maxPlaySec !== undefined ? Math.min(rawSlice / rate, opts.maxPlaySec) : rawSlice / rate,
+    );
+    const bufDur = Math.min(buffer.duration - offset, playSec * rate);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.setValueAtTime(rate, now);
+
+    const g = this.ctx.createGain();
+    const fadeIn = Math.min(opts.fadeIn ?? 0.015, playSec * 0.35);
+    const fadeOut = Math.min(opts.fadeOut ?? 0.08, playSec * 0.45);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(vol, now + fadeIn);
+    if (playSec > fadeIn + fadeOut) {
+      g.gain.setValueAtTime(vol, now + playSec - fadeOut);
+    }
+    g.gain.exponentialRampToValueAtTime(0.001, now + playSec);
+
+    if (opts.lowpassHz) {
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'lowpass';
+      flt.frequency.setValueAtTime(opts.lowpassHz, now);
+      src.connect(flt);
+      flt.connect(g);
+    } else {
+      src.connect(g);
+    }
+    g.connect(this.sfxGain);
+
+    if (opts.trackAsVaelorCharge) {
+      this.stopVaelorChargeSfx();
+      this.activeVaelorChargeSrc = { src, gain: g };
+      src.onended = () => {
+        if (this.activeVaelorChargeSrc?.src === src) {
+          this.activeVaelorChargeSrc = null;
+        }
+      };
+    }
+
+    src.start(now, offset, bufDur + 0.02);
+  }
+
+  stopVaelorChargeSfx() {
+    if (!this.activeVaelorChargeSrc || !this.ctx) {
+      this.activeVaelorChargeSrc = null;
+      return;
+    }
+    const { src, gain } = this.activeVaelorChargeSrc;
+    this.activeVaelorChargeSrc = null;
+    try {
+      const now = this.ctx.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(Math.max(0.001, gain.gain.value), now);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.075);
+      src.stop(now + 0.085);
+    } catch {
+      // ignore if already stopped
+    }
+  }
+
   dispose() {
+    this.stopVaelorChargeSfx();
     this.intervals.forEach((id) => window.clearInterval(id));
     this.intervals = [];
     if (this.bossBgmPauseTimer !== null) {
@@ -1024,28 +1117,119 @@ export class AudioEngine {
     });
   }
 
+  playVaelorBeamCharge() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.vaelorLaserZap) {
+      // Rising harmonic charge-up slice synced cleanly to VAELOR's ~0.95s post-teleport windup
+      this.playSfxSlice(this.sfxBuffers.vaelorLaserZap, {
+        volume: 0.88,
+        playbackRate: 0.96,
+        offsetRatio: 0.0,
+        durationRatio: 0.44,
+        maxPlaySec: 0.96,
+        fadeIn: 0.03,
+        fadeOut: 0.1,
+        lowpassHz: 3600,
+        trackAsVaelorCharge: true,
+      });
+      return;
+    }
+    this.playBossWindup();
+  }
+
   playLaserHum() {
     if (!this.ctx || !this.enabled || !this.sfxGain) return;
-    if (this.sfxBuffers.eclipseBlast) {
+    this.stopVaelorChargeSfx();
+    if (this.sfxBuffers.vaelorLaserZap) {
+      // Deep celestial laser discharge for Stage 1 rotating Eclipse Light Beam
+      this.playSfxSlice(this.sfxBuffers.vaelorLaserZap, {
+        volume: 0.96,
+        playbackRate: 0.78,
+        offsetRatio: 0.42,
+        durationRatio: 0.58,
+        fadeIn: 0.015,
+        fadeOut: 0.22,
+        lowpassHz: 4600,
+      });
+    } else if (this.sfxBuffers.eclipseBlast) {
       this.playSfxBuffer(this.sfxBuffers.eclipseBlast, 0.78, 0.94);
     }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(210, now);
-    osc.frequency.linearRampToValueAtTime(420, now + 0.4);
+    osc.frequency.setValueAtTime(195, now);
+    osc.frequency.linearRampToValueAtTime(360, now + 0.45);
     const flt = this.ctx.createBiquadFilter();
     flt.type = 'bandpass';
-    flt.frequency.setValueAtTime(900, now);
+    flt.frequency.setValueAtTime(820, now);
     g.gain.setValueAtTime(0.01, now);
-    g.gain.linearRampToValueAtTime(0.24, now + 0.15);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+    g.gain.linearRampToValueAtTime(this.sfxBuffers.vaelorLaserZap ? 0.16 : 0.24, now + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
     osc.connect(flt);
     flt.connect(g);
     g.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 1.85);
+    osc.stop(now + 2.45);
+  }
+
+  playVaelorSkyBeamStrike() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.vaelorLaserZap) {
+      // Crisp pitch-varied laser discharge slice for Stage 2 vertical Sky-Falling Light Beams
+      this.playSfxSlice(this.sfxBuffers.vaelorLaserZap, {
+        volume: 0.58,
+        playbackRate: 0.98 + (Math.random() - 0.5) * 0.18,
+        offsetRatio: 0.45,
+        durationRatio: 0.34,
+        maxPlaySec: 0.48,
+        fadeIn: 0.01,
+        fadeOut: 0.14,
+        lowpassHz: 4800,
+      });
+      if (this.sfxBuffers.eclipseBlast) {
+        this.playSfxBuffer(this.sfxBuffers.eclipseBlast, 0.38, 1.14 + (Math.random() - 0.5) * 0.12);
+      }
+      return;
+    }
+    this.playEclipseBurst(false);
+  }
+
+  playVaelorUltimateCharge() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.vaelorChargedLaser) {
+      // Dramatic rising turbine swell synced to Stage 3A's 2.65s Celestial Energy Orb summon
+      this.playSfxSlice(this.sfxBuffers.vaelorChargedLaser, {
+        volume: 0.94,
+        playbackRate: 0.92,
+        offsetRatio: 0.0,
+        durationRatio: 0.48,
+        maxPlaySec: 2.7,
+        fadeIn: 0.05,
+        fadeOut: 0.18,
+        trackAsVaelorCharge: true,
+      });
+      return;
+    }
+    this.playBossWindup();
+  }
+
+  playVaelorUltimateThrow() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    this.stopVaelorChargeSfx();
+    if (this.sfxBuffers.vaelorChargedLaser) {
+      // Colossal charged-laser release & booming blast tail for Stage 3B overhead orb throw!
+      this.playSfxSlice(this.sfxBuffers.vaelorChargedLaser, {
+        volume: 1.08,
+        playbackRate: 0.88,
+        offsetRatio: 0.47,
+        durationRatio: 0.53,
+        fadeIn: 0.012,
+        fadeOut: 0.26,
+      });
+      return;
+    }
+    this.playEclipseBurst(true);
   }
 
   playSlowMoFinisher() {
