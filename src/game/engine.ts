@@ -350,6 +350,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     iFrameTimer: 0,
     stamina: 100,
     maxStamina: 100,
+    staminaRegenDelay: 0,
+    staminaExhausted: false,
     isSprinting: false,
     dashTimer: 0,
     dashCooldown: 0,
@@ -1804,6 +1806,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     joyY: 0,
     joyActive: false,
     joyTouchId: null as number | null,
+    dashTouchId: null as number | null,
     camTouchId: null as number | null,
     pinchTouchId: null as number | null,
     camLastX: 0,
@@ -1832,6 +1835,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     player.dashTimer = 0;
     player.hp = player.maxHp;
     player.stamina = player.maxStamina;
+    player.staminaRegenDelay = 0;
+    player.staminaExhausted = false;
+    player.isSprinting = false;
     player.iFrameTimer = withRespawnEffect ? 1.6 : 0;
     player.pos.set(0, getWalkableHeight(0, 6.5), 6.5);
     player.vel.set(0, 0, 0);
@@ -2032,7 +2038,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       unlockAudio();
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
-        if (t.identifier === input.joyTouchId) continue;
+        if (t.identifier === input.joyTouchId || t.identifier === input.dashTouchId) continue;
         if (input.camTouchId === null) {
           input.camTouchId = t.identifier;
           input.camLastX = t.clientX;
@@ -2109,6 +2115,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === input.joyTouchId) resetJoystick();
+      if (t.identifier === input.dashTouchId) {
+        input.dashTouchId = null;
+        input.dashHeld = false;
+        btnDash.classList.remove('active');
+        btnDash.classList.remove('sprinting');
+      }
       if (t.identifier === input.camTouchId) {
         if (input.pinchTouchId !== null) {
           input.camTouchId = input.pinchTouchId;
@@ -2146,6 +2158,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       el.classList.remove('active');
       if (onUp) onUp();
     });
+    listen(el, 'touchcancel', (e) => {
+      e.stopPropagation();
+      el.classList.remove('active');
+      if (onUp) onUp();
+    });
     listen(el, 'mousedown', (e) => {
       e.stopPropagation();
       unlockAudio();
@@ -2157,16 +2174,53 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   bindCombatBtn(btnJump, () => {
     input.jumpQueued = true;
   });
-  bindCombatBtn(
+
+  // Dedicated multi-touch safe binding for Dash: tap to dash, long-press/hold to full-speed sprint
+  listen(
     btnDash,
-    () => {
+    'touchstart',
+    (ev) => {
+      const e = ev as TouchEvent;
+      e.stopPropagation();
+      e.preventDefault();
+      unlockAudio();
+      if (input.dashTouchId === null && e.changedTouches.length > 0) {
+        input.dashTouchId = e.changedTouches[0].identifier;
+      }
+      btnDash.classList.add('active');
       input.dashQueued = true;
       input.dashHeld = true;
     },
-    () => {
-      input.dashHeld = false;
-    },
+    { passive: false },
   );
+  listen(btnDash, 'touchend', (ev) => {
+    const e = ev as TouchEvent;
+    e.stopPropagation();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === input.dashTouchId) {
+        input.dashTouchId = null;
+        input.dashHeld = false;
+        btnDash.classList.remove('active');
+        btnDash.classList.remove('sprinting');
+      }
+    }
+  });
+  listen(btnDash, 'touchcancel', (ev) => {
+    const e = ev as TouchEvent;
+    e.stopPropagation();
+    input.dashTouchId = null;
+    input.dashHeld = false;
+    btnDash.classList.remove('active');
+    btnDash.classList.remove('sprinting');
+  });
+  listen(btnDash, 'mousedown', (e) => {
+    e.stopPropagation();
+    unlockAudio();
+    btnDash.classList.add('active');
+    input.dashQueued = true;
+    input.dashHeld = true;
+  });
+
   bindCombatBtn(btnAttack, () => {
     input.attackQueued = true;
   });
@@ -2308,6 +2362,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   listen(window, 'blur', () => {
     input.keys = {};
     input.dashHeld = false;
+    input.dashTouchId = null;
+    btnDash.classList.remove('active');
+    btnDash.classList.remove('sprinting');
     mouseDragging = false;
     resetJoystick();
   });
@@ -4111,11 +4168,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
     if (input.dashQueued) {
       input.dashQueued = false;
-      if (player.dashCooldown <= 0 && player.stamina >= 16) {
+      if (player.dashCooldown <= 0 && player.stamina >= CONFIG.STAMINA_DASH_COST - 2) {
         player.dashTimer = CONFIG.DASH_DURATION;
         player.dashCooldown = CONFIG.DASH_COOLDOWN;
         player.iFrameTimer = Math.max(player.iFrameTimer, CONFIG.IFRAME_DURATION);
-        player.stamina = Math.max(0, player.stamina - 18);
+        player.stamina = Math.max(0, player.stamina - CONFIG.STAMINA_DASH_COST);
+        player.staminaRegenDelay = CONFIG.STAMINA_REGEN_DELAY;
+        if (player.stamina <= 0.5) player.staminaExhausted = true;
         player.dashDir.set(worldDirX, 0, worldDirZ).normalize();
         player.yaw = Math.atan2(player.dashDir.x, player.dashDir.z);
         audio.playDash();
@@ -4131,17 +4190,35 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
     }
 
-    const wantsSprint = input.dashHeld || (input.joyActive && mag > 0.88);
+    // Full-speed sprint ONLY when long-pressing/holding Dash (or Shift) while moving.
+    // Joystick movement alone NEVER drains stamina and allows full regeneration in combat.
+    const wantsFullSprint = input.dashHeld && mag > 0.08;
+    if (!input.dashHeld || player.stamina >= 16) {
+      player.staminaExhausted = false;
+    }
+
     if (player.dashTimer > 0) {
       player.dashTimer = Math.max(0, player.dashTimer - dt);
       player.isSprinting = true;
-    } else if (mag > 0.08 && wantsSprint && player.stamina > 3) {
+    } else if (wantsFullSprint && !player.staminaExhausted && player.stamina > 0.5) {
       player.isSprinting = true;
-      player.stamina = Math.max(0, player.stamina - 22 * dt);
+      player.stamina = Math.max(0, player.stamina - CONFIG.STAMINA_SPRINT_DRAIN * dt);
+      player.staminaRegenDelay = 0.24;
+      if (player.stamina <= 0.5) {
+        player.stamina = 0;
+        player.staminaExhausted = true;
+        player.isSprinting = false;
+      }
     } else {
       player.isSprinting = false;
-      player.stamina = Math.min(player.maxStamina, player.stamina + 20 * dt);
+      if (player.staminaRegenDelay > 0) {
+        player.staminaRegenDelay = Math.max(0, player.staminaRegenDelay - dt);
+      } else {
+        player.stamina = Math.min(player.maxStamina, player.stamina + CONFIG.STAMINA_REGEN_RATE * dt);
+      }
     }
+
+    btnDash.classList.toggle('sprinting', player.isSprinting && player.dashTimer <= 0);
 
     if (player.stamina < player.maxStamina - 0.5) {
       staminaContainerEl?.classList.add('visible');
@@ -4165,7 +4242,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       moveZ = Math.cos(player.yaw) * attackLungeSpeed * dt;
     } else if (mag > 0.06 && player.attackTimer <= 0.14) {
       const clampedMag = Math.min(1, mag);
-      moveSpeed = (player.isSprinting ? CONFIG.SPRINT_SPEED : CONFIG.WALK_SPEED) * clampedMag;
+      if (player.isSprinting) {
+        // Long-press Dash: full-speed sprint
+        const sprintRamp = clamp((clampedMag - 0.08) / 0.35, 0, 1);
+        moveSpeed = lerp(CONFIG.WALK_SPEED, CONFIG.SPRINT_SPEED, sprintRamp);
+      } else if (clampedMag <= 0.56) {
+        // Gentle / lower joystick deflection: calm normal walking speed (0 stamina cost)
+        const walkT = clamp((clampedMag - 0.06) / 0.5, 0, 1);
+        moveSpeed = lerp(1.9, CONFIG.NORMAL_WALK_SPEED, walkT);
+      } else {
+        // Full / forward joystick push: agile medium run speed (0 stamina cost, regens stamina)
+        const jogT = clamp((clampedMag - 0.56) / 0.44, 0, 1);
+        moveSpeed = lerp(CONFIG.NORMAL_WALK_SPEED, CONFIG.WALK_SPEED, jogT);
+      }
       moveX = worldDirX * moveSpeed * dt;
       moveZ = worldDirZ * moveSpeed * dt;
       const targetYaw = Math.atan2(worldDirX, worldDirZ);
@@ -4348,8 +4437,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   function updateCamera(dt: number) {
     const aspect = camera.aspect || 1;
     const portraitFovBoost = aspect < 1.2 ? clamp((1.2 - aspect) * 18, 0, 13) : 0;
-    const targetFov =
-      (player.dashTimer > 0 ? CONFIG.DASH_FOV : CONFIG.BASE_FOV) + portraitFovBoost;
+    const moveFov =
+      player.dashTimer > 0
+        ? CONFIG.DASH_FOV
+        : player.isSprinting
+          ? CONFIG.SPRINT_FOV
+          : CONFIG.BASE_FOV;
+    const targetFov = moveFov + portraitFovBoost;
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = lerp(camera.fov, targetFov, 1 - Math.exp(-12 * dt));
       camera.updateProjectionMatrix();

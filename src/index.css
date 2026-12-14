@@ -1101,6 +1101,14 @@ body.player-defeat-blur #game-canvas {
   font-size: 9px;
 }
 
+#btn-dash.sprinting {
+  background: radial-gradient(circle at 35% 30%, rgba(250, 204, 21, 0.72), rgba(217, 119, 6, 0.78));
+  border-color: rgba(254, 240, 138, 0.92);
+  box-shadow:
+    0 0 18px rgba(250, 204, 21, 0.55),
+    inset 0 0 10px rgba(255, 255, 255, 0.28);
+}
+
 #btn-jump {
   right: 12px;
   bottom: 92px;
