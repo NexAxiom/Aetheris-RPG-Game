@@ -1223,4 +1223,41 @@ export class AudioEngine {
       osc.stop(t0 + 2.25);
     });
   }
+
+  playElectricShock(heavy = false) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const dur = heavy ? 0.34 : 0.16;
+
+    // High-voltage sawtooth crackle buzz
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(heavy ? 185 : 240 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(heavy ? 62 : 95, now + dur);
+    og.gain.setValueAtTime(heavy ? 0.24 : 0.13, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(og);
+    og.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+
+    // Crisp bandpass-filtered electric arc snap noise
+    if (this.noiseBuffer) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(heavy ? 3100 : 3800 + Math.random() * 1200, now);
+      bp.Q.value = 2.5;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(heavy ? 0.38 : 0.2, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      n.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.sfxGain);
+      n.start(now);
+      n.stop(now + dur + 0.02);
+    }
+  }
 }

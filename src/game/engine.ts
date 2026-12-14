@@ -15,6 +15,7 @@ import {
   clearKuroganeHazards,
   clearMizuchiHazards,
   clearVaelorHazards,
+  damageVaelorBeamShield,
   resetKurogane,
   resetMizuchi,
   resetVaelor,
@@ -835,10 +836,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     return false;
   };
 
-  const damagePlayer = (amount: number) => {
+  const damagePlayer = (amount: number, ignoreIFrames = false) => {
     if (
       player.dead ||
-      player.iFrameTimer > 0 ||
+      (!ignoreIFrames && player.iFrameTimer > 0) ||
       storyState.endingMode !== 'NONE' ||
       bossIntro.active ||
       bossDeath.active ||
@@ -1683,7 +1684,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     showSealToast('✦ Aetheris Restored — Guardians return in 5:00 ✦', 4400);
   };
 
-  const damageBoss = (bossObj: BaseBoss | null, amount: number, isCrit = false) => {
+  const damageBoss = (bossObj: BaseBoss | null, amount: number, isCrit = false, isSkill = false) => {
     if (!bossObj || bossObj.dead || !bossObj.engaged) return;
 
     let effectiveAmount = amount;
@@ -1703,6 +1704,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
       if (parryResult === 'guard_break') {
         effectiveAmount = Math.round(amount * 1.25);
+        effectiveCrit = true;
+      }
+    }
+
+    // Vaelor Multi-Hit Arcane Shield Mechanic: attacks drain Shield HP bar until shattered -> Backfire & Red Electric Stun!
+    if (bossObj.id === 'vaelor' && vaelor.beamShield) {
+      if (vaelor.state === 'BEAM_ULTIMATE_CINEMATIC') {
+        return;
+      }
+      const shieldRes = damageVaelorBeamShield(vaelor, amount, isSkill, getBossContext());
+      if (shieldRes.absorbedByShield) {
+        if (!shieldRes.broken) return;
+        effectiveAmount = shieldRes.backfireDamage;
         effectiveCrit = true;
       }
     }
@@ -4550,6 +4564,145 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camera.lookAt(camState.target.x, camState.target.y + lookUpOffset, camState.target.z);
   }
 
+  // Floating 3D-projected Shield HP bar directly above Vaelor's Arcane Dome
+  const shieldHudEl = document.getElementById('vaelor-shield-hud');
+  const shieldStageEl = document.getElementById('vaelor-shield-stage');
+  const shieldFillEl = document.getElementById('vaelor-shield-fill');
+  const shieldHintEl = document.getElementById('vaelor-shield-hint');
+  const shieldValueEl = document.getElementById('vaelor-shield-value');
+  const _shieldProjVec = new THREE.Vector3();
+  const _ultCamPos = new THREE.Vector3();
+  const _ultCamLook = new THREE.Vector3();
+  let vaelorUltCinematicActive = false;
+
+  function updateVaelorShieldHud() {
+    if (!shieldHudEl) return;
+    const show =
+      vaelor.engaged &&
+      !vaelor.dead &&
+      vaelor.beamShield !== null &&
+      vaelor.shieldMaxHp > 0 &&
+      vaelor.state !== 'BEAM_ULTIMATE_CINEMATIC' &&
+      !menuPaused &&
+      !player.dead &&
+      !bossIntro.active &&
+      !bossDeath.active &&
+      !openingIntro.active &&
+      !sealCutscene.active;
+
+    if (!show) {
+      shieldHudEl.classList.remove('visible', 'critical');
+      return;
+    }
+
+    camera.updateMatrixWorld();
+    _shieldProjVec.set(vaelor.pos.x, vaelor.pos.y + 3.2, vaelor.pos.z).project(camera);
+    if (_shieldProjVec.z > 1.0) {
+      shieldHudEl.classList.remove('visible');
+      return;
+    }
+
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const sx = clamp((_shieldProjVec.x * 0.5 + 0.5) * w, 124, Math.max(124, w - 124));
+    const sy = clamp((-_shieldProjVec.y * 0.5 + 0.5) * h, 108, Math.max(108, h - 135));
+    shieldHudEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+
+    const pct = clamp((vaelor.shieldHp / vaelor.shieldMaxHp) * 100, 0, 100);
+    if (shieldFillEl) shieldFillEl.style.width = `${pct.toFixed(1)}%`;
+    if (shieldStageEl) {
+      shieldStageEl.textContent =
+        vaelor.shieldStage === 3
+          ? 'STAGE III / III · FINAL'
+          : vaelor.shieldStage === 2
+            ? 'STAGE II / III · SKY BEAMS'
+            : 'STAGE I / III';
+    }
+    if (shieldHintEl) {
+      shieldHintEl.textContent = vaelor.shieldStage === 3 ? 'SHATTER NOW!' : 'BREAK SHIELD';
+    }
+    if (shieldValueEl) {
+      shieldValueEl.textContent = `${Math.ceil(vaelor.shieldHp)} / ${vaelor.shieldMaxHp}`;
+    }
+    shieldHudEl.classList.add('visible');
+    shieldHudEl.classList.toggle('critical', vaelor.shieldStage === 3 || pct < 35);
+  }
+
+  function updateVaelorUltimateCamera(dt: number) {
+    const t = vaelor.ultCineTimer;
+    let dx = vaelor.ultTargetPos.x - ECLIPSE_ARENA.x;
+    let dz = vaelor.ultTargetPos.z - ECLIPSE_ARENA.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 0.25) {
+      dx /= d;
+      dz /= d;
+    } else {
+      dx = 0;
+      dz = 1;
+    }
+    const sideX = -dz;
+    const sideZ = dx;
+
+    let targetFov = 55;
+    if (t < 1.3) {
+      // Beats 1 & 2 (0.0 -> 1.30s): Heroic 3/4 wide shot framing Vaelor's FULL body & arms below + the Elevated Energy Orb high above!
+      const p = clamp(t / 1.3, 0, 1);
+      const smooth = p * p * (3 - 2 * p);
+      _ultCamPos.set(
+        ECLIPSE_ARENA.x + dx * lerp(11.8, 10.2, smooth) + sideX * lerp(9.2, 11.8, smooth),
+        ECLIPSE_ARENA.floorY + lerp(4.8, 6.2, smooth),
+        ECLIPSE_ARENA.z + dz * lerp(11.8, 10.2, smooth) + sideZ * lerp(9.2, 11.8, smooth),
+      );
+      _ultCamLook.set(
+        ECLIPSE_ARENA.x,
+        ECLIPSE_ARENA.floorY + lerp(7.9, 8.7, smooth),
+        ECLIPSE_ARENA.z,
+      );
+      targetFov = lerp(56, 53, smooth);
+    } else if (t < 1.82) {
+      // Beat 3 (1.30 -> 1.82s): Sweeping action track following the hurled Energy Orb plunging from high sky toward Kael!
+      const flyT = clamp((t - 1.3) / 0.52, 0, 1);
+      const midX = lerp(ECLIPSE_ARENA.x, vaelor.ultTargetPos.x, 0.5);
+      const midZ = lerp(ECLIPSE_ARENA.z, vaelor.ultTargetPos.z, 0.5);
+      _ultCamPos.set(
+        midX + sideX * lerp(13.5, 15.8, flyT) + dx * lerp(5.5, 8.2, flyT),
+        ECLIPSE_ARENA.floorY + lerp(7.2, 8.0, flyT),
+        midZ + sideZ * lerp(13.5, 15.8, flyT) + dz * lerp(5.5, 8.2, flyT),
+      );
+      _ultCamLook.set(
+        lerp(ECLIPSE_ARENA.x, vaelor.ultTargetPos.x, flyT * 0.88),
+        lerp(ECLIPSE_ARENA.floorY + 10.2, vaelor.ultTargetPos.y + 1.2, flyT),
+        lerp(ECLIPSE_ARENA.z, vaelor.ultTargetPos.z, flyT * 0.88),
+      );
+      targetFov = lerp(55, 60, flyT);
+    } else {
+      // Beat 4 (1.82 -> 3.55s): Wide elevated vista framing the colossal Full-Ring Cataclysm Blast engulfing Eclipse Peak
+      const blastT = clamp((t - 1.82) / 1.73, 0, 1);
+      const easeOut = 1 - Math.pow(1 - blastT, 2.5);
+      _ultCamPos.set(
+        ECLIPSE_ARENA.x + dx * lerp(17.0, 22.5, easeOut) + sideX * lerp(13.0, 10.0, easeOut),
+        ECLIPSE_ARENA.floorY + lerp(9.2, 14.5, easeOut),
+        ECLIPSE_ARENA.z + dz * lerp(17.0, 22.5, easeOut) + sideZ * lerp(13.0, 10.0, easeOut),
+      );
+      _ultCamLook.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 2.6, ECLIPSE_ARENA.z);
+      targetFov = lerp(63, 56, easeOut);
+    }
+
+    const aspect = camera.aspect || 1;
+    const portraitFovBoost = aspect < 1.2 ? clamp((1.2 - aspect) * 18, 0, 13) : 0;
+    camera.fov = lerp(camera.fov, targetFov + portraitFovBoost, 1 - Math.exp(-8 * dt));
+    camera.updateProjectionMatrix();
+
+    camera.position.lerp(_ultCamPos, 1 - Math.exp(-7.5 * dt));
+    if (vfx.cameraShake > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.y += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.z += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.45);
+    }
+    camera.lookAt(_ultCamLook);
+  }
+
   const arenaEngagementState = { kurogane: false, mizuchi: false, vaelor: false };
 
   function updateAtmosphereAndWorld(dt: number, elapsed: number) {
@@ -4614,10 +4767,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const vaelorIntroEclipse = bossIntro.active && bossIntro.bossId === 'vaelor' ? 0.85 : 0;
     const vaelorDeathEclipse =
       bossDeath.active && bossDeath.bossId === 'vaelor' && bossDeath.timer < 3.9 ? 1 : 0;
+    const vaelorUltEclipse =
+      vaelor.engaged && !vaelor.dead
+        ? vaelor.state === 'BEAM_ULTIMATE_CHARGE' || vaelor.state === 'BEAM_ULTIMATE_CINEMATIC'
+          ? 1.0
+          : vaelor.state === 'BEAM_SKY_BARRAGE'
+            ? 0.65
+            : 0
+        : 0;
     const targetEclipse = Math.max(
       vaelor.engaged && vaelor.phase === 2 && !vaelor.dead ? 1 : 0,
       vaelorIntroEclipse,
       vaelorDeathEclipse,
+      vaelorUltEclipse,
     );
     // Aurora sky only appears during the first-clear Restoration cinematic (never locks out Day/Night!)
     const targetAurora =
@@ -4947,9 +5109,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   const onProjectileHit = (pr: { mesh: THREE.Mesh; hitBoss: boolean }) => {
     const active = getActiveBoss();
     if (!pr.hitBoss && active) {
-      if (Math.hypot(pr.mesh.position.x - active.pos.x, pr.mesh.position.z - active.pos.z) < 2.9) {
+      const hitRadius = active.id === 'vaelor' && vaelor.beamShield ? 3.65 : 2.9;
+      if (Math.hypot(pr.mesh.position.x - active.pos.x, pr.mesh.position.z - active.pos.z) < hitRadius) {
         pr.hitBoss = true;
-        damageBoss(active, liveStats.skillDamage, true);
+        damageBoss(active, liveStats.skillDamage, true, true);
       }
     }
   };
@@ -5088,16 +5251,44 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
 
     const bossCtx = getBossContext();
-    updatePlayer(rawDt, elapsed);
+    const inVaelorUltBefore =
+      vaelor.engaged && !vaelor.dead && vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' && !player.dead;
+    if (!inVaelorUltBefore) {
+      updatePlayer(rawDt, elapsed);
+    }
     updateVillageInteractions(rawDt);
     updateKurogane(kurogane, rawDt, elapsed, bossCtx);
     updateMizuchi(mizuchi, rawDt, elapsed, bossCtx);
     updateVaelor(vaelor, rawDt, elapsed, bossCtx);
+
+    const inVaelorUlt =
+      vaelor.engaged && !vaelor.dead && vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' && !player.dead;
+    if (inVaelorUlt && !vaelorUltCinematicActive) {
+      vaelorUltCinematicActive = true;
+      document.body.classList.add('boss-cutscene-active');
+      input.jumpQueued = false;
+      input.dashQueued = false;
+      input.dashHeld = false;
+      input.attackQueued = false;
+      input.skillQueued = false;
+      resetJoystick();
+    } else if (!inVaelorUlt && vaelorUltCinematicActive) {
+      vaelorUltCinematicActive = false;
+      if (!openingIntro.active && !bossIntro.active && !bossDeath.active && !sealCutscene.active) {
+        document.body.classList.remove('boss-cutscene-active');
+      }
+    }
+
     vfx.update(rawDt, onProjectileHit);
     world.updateTrees(rawDt);
     if (!bossIntro.active && !bossDeath.active && !openingIntro.active && !sealCutscene.active) {
-      updateCamera(rawDt);
+      if (inVaelorUlt) {
+        updateVaelorUltimateCamera(rawDt);
+      } else {
+        updateCamera(rawDt);
+      }
     }
+    updateVaelorShieldHud();
     updateAtmosphereAndWorld(rawDt, elapsed);
     renderer.render(scene, camera);
     scheduleNext();
@@ -5119,6 +5310,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       input.pinchPrevDist = 0;
       mouseDragging = false;
       resetJoystick();
+      shieldHudEl?.classList.remove('visible', 'critical');
     } else {
       clock.getDelta();
       syncViewportSize(true);

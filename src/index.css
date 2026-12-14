@@ -516,6 +516,117 @@ body.player-defeat-blur #game-canvas {
   box-shadow: none;
 }
 
+/* World-projected floating Eclipse Shield HP gauge right above Vaelor's shield */
+#vaelor-shield-hud {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 174px;
+  pointer-events: none;
+  z-index: 26;
+  opacity: 0;
+  visibility: hidden;
+  will-change: transform, opacity;
+  transition: opacity 0.16s ease;
+}
+
+#vaelor-shield-hud.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.shield-hud-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 3px;
+  padding: 0 2px;
+  text-shadow: 0 1px 4px rgba(2, 6, 23, 0.96);
+}
+
+#vaelor-shield-label {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  color: #fef08a;
+  text-transform: uppercase;
+}
+
+#vaelor-shield-stage {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #e9d5ff;
+}
+
+.shield-hud-track {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(250, 204, 21, 0.72);
+  box-shadow:
+    0 2px 10px rgba(2, 6, 23, 0.72),
+    0 0 12px rgba(232, 121, 249, 0.35);
+  overflow: hidden;
+}
+
+#vaelor-shield-fill {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #a855f7 0%, #e879f9 48%, #fde047 100%);
+  box-shadow: 0 0 10px rgba(253, 224, 71, 0.55);
+  transition: width 0.12s ease-out;
+}
+
+.shield-hud-sheen {
+  position: absolute;
+  inset: 0 0 50% 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0));
+  pointer-events: none;
+}
+
+.shield-hud-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 2px;
+  padding: 0 2px;
+  text-shadow: 0 1px 4px rgba(2, 6, 23, 0.96);
+}
+
+#vaelor-shield-hint {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: rgba(254, 240, 138, 0.88);
+  text-transform: uppercase;
+}
+
+#vaelor-shield-value {
+  font-size: 9px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+#vaelor-shield-hud.critical .shield-hud-track {
+  border-color: rgba(251, 113, 133, 0.95);
+  box-shadow:
+    0 2px 12px rgba(2, 6, 23, 0.8),
+    0 0 16px rgba(244, 63, 94, 0.68);
+}
+
+#vaelor-shield-hud.critical #vaelor-shield-fill {
+  background: linear-gradient(90deg, #e11d48 0%, #f43f5e 52%, #fde047 100%);
+}
+
+#vaelor-shield-hud.critical #vaelor-shield-hint {
+  color: #fda4af;
+}
+
 #stamina-container {
   position: absolute;
   bottom: max(20px, env(safe-area-inset-bottom));

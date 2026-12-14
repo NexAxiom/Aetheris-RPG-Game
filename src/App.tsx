@@ -242,6 +242,24 @@ export default function App() {
           </div>
         </div>
 
+        {/* World-Projected Overhead Shield Health Bar (anchored right above Vaelor's shield dome) */}
+        <div id="vaelor-shield-hud" aria-live="polite">
+          <div className="shield-hud-header">
+            <span id="vaelor-shield-label">ECLIPSE SHIELD</span>
+            <span id="vaelor-shield-stage">I / III</span>
+          </div>
+          <div className="shield-hud-track">
+            <div id="vaelor-shield-fill" />
+            <div className="shield-hud-sheen" aria-hidden="true" />
+          </div>
+          <div className="shield-hud-footer">
+            <span id="vaelor-shield-hint">BREAK SHIELD</span>
+            <span id="vaelor-shield-value" className="tabular-nums">
+              220 / 220
+            </span>
+          </div>
+        </div>
+
         {/* Top-Right: Character Menu, Settings & Utility Buttons */}
         <div id="top-right">
           <button

@@ -17,6 +17,10 @@ import {
   HydroSpearVfx,
   ShockwaveVfx,
   TidalRingVfx,
+  VaelorBeamShieldVfx,
+  VaelorGiantBeamVfx,
+  VaelorRedShockVfx,
+  VaelorSkyBeamVfx,
   WaterGeyserVfx,
   WaterVortexVfx,
   createEclipseBeamVfx,
@@ -27,6 +31,10 @@ import {
   createShockwaveVfx,
   createTelegraphMaterial,
   createTidalRingVfx,
+  createVaelorBeamShieldVfx,
+  createVaelorGiantBeamVfx,
+  createVaelorRedShockVfx,
+  createVaelorSkyBeamVfx,
   createWaterGeyserVfx,
   createWaterVortexVfx,
   disposeObject3D,
@@ -37,6 +45,10 @@ import {
   updateHydroSpearVfx,
   updateShockwaveVfx,
   updateTidalRingVfx,
+  updateVaelorBeamShieldVfx,
+  updateVaelorGiantBeamVfx,
+  updateVaelorRedShockVfx,
+  updateVaelorSkyBeamVfx,
   updateWaterGeyserVfx,
   updateWaterVortexVfx,
 } from './bossAttackVfx';
@@ -138,6 +150,22 @@ export interface VaelorBoss extends BaseBoss {
   castPulse: number;
   swingHitDone: boolean;
   beamMesh: EclipseBeamVfx | null;
+  beamShield: VaelorBeamShieldVfx | null;
+  redShockVfx: VaelorRedShockVfx | null;
+  skyBeams: VaelorSkyBeamVfx[];
+  giantBeam: VaelorGiantBeamVfx | null;
+  shieldHp: number;
+  shieldMaxHp: number;
+  shieldHitFlash: number;
+  shieldStage: 0 | 1 | 2 | 3;
+  ultCineTimer: number;
+  ultCineDuration: number;
+  ultTargetPos: THREE.Vector3;
+  ultThrown: boolean;
+  ultDetonated: boolean;
+  beamSequenceCooldown: number;
+  otherAttacksSinceBeam: number;
+  beamWindupDuration: number;
   beamAngle: number;
   beamHitCooldown: number;
   meteors: EclipseMeteorVfx[];
@@ -158,7 +186,7 @@ export interface BossContext {
   endingActive: boolean;
   bossIntroActive: boolean;
   monsoonRain: THREE.Points;
-  damagePlayer: (amount: number) => void;
+  damagePlayer: (amount: number, ignoreIFrames?: boolean) => void;
   showBossHUD: (boss: BaseBoss, theme: 'theme-crimson' | 'theme-aqua' | 'theme-violet') => void;
   hideBossHUD: () => void;
   anyOtherBossEngaged: (excludeId: BossId) => boolean;
@@ -2635,6 +2663,22 @@ export function buildVaelor(scene: THREE.Scene, toonGradientMap: THREE.DataTextu
     castPulse: 0,
     swingHitDone: false,
     beamMesh: null,
+    beamShield: null,
+    redShockVfx: null,
+    skyBeams: [],
+    giantBeam: null,
+    shieldHp: 0,
+    shieldMaxHp: 0,
+    shieldHitFlash: 0,
+    shieldStage: 0,
+    ultCineTimer: 0,
+    ultCineDuration: 3.3,
+    ultTargetPos: new THREE.Vector3(),
+    ultThrown: false,
+    ultDetonated: false,
+    beamSequenceCooldown: 8.5,
+    otherAttacksSinceBeam: 0,
+    beamWindupDuration: 0.95,
     beamAngle: 0,
     beamHitCooldown: 0,
     hitFlashTimer: 0,
@@ -2670,11 +2714,137 @@ export function clearVaelorHazards(scene: THREE.Scene, vaelor: VaelorBoss) {
     disposeObject3D(s.group);
   });
   vaelor.shockwaves = [];
+  vaelor.skyBeams.forEach((sb) => {
+    scene.remove(sb.ring);
+    disposeObject3D(sb.ring);
+    scene.remove(sb.beamGroup);
+    disposeObject3D(sb.beamGroup);
+  });
+  vaelor.skyBeams = [];
+  if (vaelor.giantBeam) {
+    scene.remove(vaelor.giantBeam.group);
+    disposeObject3D(vaelor.giantBeam.group);
+    vaelor.giantBeam = null;
+  }
   if (vaelor.beamMesh) {
     scene.remove(vaelor.beamMesh.group);
     disposeObject3D(vaelor.beamMesh.group);
     vaelor.beamMesh = null;
   }
+  if (vaelor.beamShield) {
+    scene.remove(vaelor.beamShield.group);
+    disposeObject3D(vaelor.beamShield.group);
+    vaelor.beamShield = null;
+  }
+  if (vaelor.redShockVfx) {
+    scene.remove(vaelor.redShockVfx.group);
+    disposeObject3D(vaelor.redShockVfx.group);
+    vaelor.redShockVfx = null;
+  }
+  vaelor.shieldHp = 0;
+  vaelor.shieldMaxHp = 0;
+  vaelor.shieldHitFlash = 0;
+  vaelor.shieldStage = 0;
+  vaelor.ultThrown = false;
+  vaelor.ultDetonated = false;
+  vaelor.hitFlashMat[0].emissive.setHex(0x000000);
+  vaelor.hitFlashMat[0].emissiveIntensity = 0;
+}
+
+export function damageVaelorBeamShield(
+  vaelor: VaelorBoss,
+  rawAmount: number,
+  isSkill: boolean,
+  ctx: BossContext,
+): { absorbedByShield: boolean; broken: boolean; shieldDamage: number; backfireDamage: number } {
+  const breakableState =
+    vaelor.state === 'BEAM_WINDUP' ||
+    vaelor.state === 'BEAM_SWEEP' ||
+    vaelor.state === 'BEAM_SKY_BARRAGE' ||
+    vaelor.state === 'BEAM_ULTIMATE_CHARGE';
+
+  if (vaelor.dead || !vaelor.engaged || !vaelor.beamShield || vaelor.shieldHp <= 0 || !breakableState) {
+    return { absorbedByShield: false, broken: false, shieldDamage: 0, backfireDamage: 0 };
+  }
+
+  // Balanced multi-hit shield damage: Skills shred 1.55x (never 1-shot), sword combos deal 0.85x
+  const shieldDamage = Math.max(1, Math.round(rawAmount * (isSkill ? 1.55 : 0.85)));
+  vaelor.shieldHp = Math.max(0, vaelor.shieldHp - shieldDamage);
+  vaelor.shieldHitFlash = 1.0;
+
+  const hitPos = new THREE.Vector3(vaelor.pos.x, vaelor.pos.y + 1.25, vaelor.pos.z);
+  ctx.audio.playHitImpact(isSkill);
+  ctx.vfx.spawnBurst(hitPos, isSkill ? 0xfde047 : 0x38bdf8, isSkill ? 14 : 8, 2.2);
+  ctx.vfx.spawnDamageNumber(hitPos, shieldDamage, isSkill ? 'crit' : 'normal');
+  if (isSkill) {
+    ctx.vfx.triggerShake(0.18);
+  }
+
+  // Shield still stands -> absorbs this hit completely
+  if (vaelor.shieldHp > 0) {
+    return { absorbedByShield: true, broken: false, shieldDamage, backfireDamage: 0 };
+  }
+
+  // Shield HP reached 0 -> SHATTER, cancel all active beam hazards & backfire-stun Vaelor!
+  const brokenStage = vaelor.shieldStage;
+  ctx.scene.remove(vaelor.beamShield.group);
+  disposeObject3D(vaelor.beamShield.group);
+  vaelor.beamShield = null;
+
+  if (vaelor.beamMesh) {
+    ctx.scene.remove(vaelor.beamMesh.group);
+    disposeObject3D(vaelor.beamMesh.group);
+    vaelor.beamMesh = null;
+  }
+  vaelor.skyBeams.forEach((sb) => {
+    ctx.scene.remove(sb.ring);
+    disposeObject3D(sb.ring);
+    ctx.scene.remove(sb.beamGroup);
+    disposeObject3D(sb.beamGroup);
+  });
+  vaelor.skyBeams = [];
+  if (vaelor.giantBeam) {
+    ctx.scene.remove(vaelor.giantBeam.group);
+    disposeObject3D(vaelor.giantBeam.group);
+    vaelor.giantBeam = null;
+  }
+
+  vaelor.shieldHp = 0;
+  vaelor.shieldMaxHp = 0;
+  vaelor.shieldHitFlash = 0;
+  vaelor.shieldStage = 0;
+
+  const blastCenter = vaelor.pos.clone();
+  ctx.audio.playSealShatter();
+  ctx.audio.playGuardBreak();
+  ctx.audio.playEclipseBurst(true);
+  ctx.audio.playElectricShock(true);
+
+  ctx.vfx.hitStopTimer = 0.068;
+  ctx.vfx.triggerShake(0.5);
+  ctx.vfx.spawnParryClash(blastCenter, 0xfde047, true);
+  ctx.vfx.spawnBurst(blastCenter, 0xff1e2d, 28, 4.4);
+  ctx.vfx.spawnBurst(blastCenter, 0xfde047, 24, 3.8);
+  ctx.vfx.spawnBurst(blastCenter, 0xe879f9, 18, 3.2);
+  ctx.vfx.spawnCombatCallout(blastCenter, 'SHIELD SHATTERED · BACKFIRE!', 'guard-break');
+
+  if (vaelor.redShockVfx) {
+    ctx.scene.remove(vaelor.redShockVfx.group);
+    disposeObject3D(vaelor.redShockVfx.group);
+  }
+  vaelor.redShockVfx = createVaelorRedShockVfx(vaelor.pos.x, vaelor.pos.y, vaelor.pos.z);
+  ctx.scene.add(vaelor.redShockVfx.group);
+
+  vaelor.state = 'BEAM_STUNNED';
+  vaelor.stateTimer = 3.8;
+  vaelor.beamHitCooldown = 0;
+
+  return {
+    absorbedByShield: true,
+    broken: true,
+    shieldDamage,
+    backfireDamage: Math.round(vaelor.maxHp * (brokenStage === 3 ? 0.15 : 0.13)),
+  };
 }
 
 export function resetVaelor(vaelor: VaelorBoss, ctx: BossContext) {
@@ -2684,6 +2854,8 @@ export function resetVaelor(vaelor: VaelorBoss, ctx: BossContext) {
   vaelor.phase = 1;
   vaelor.state = 'RETURNING';
   vaelor.attackCooldown = 1.0;
+  vaelor.beamSequenceCooldown = 8.5;
+  vaelor.otherAttacksSinceBeam = 0;
   vaelor.wingSpread = 0;
   vaelor.castPulse = 0;
   vaelor.swingHitDone = false;
@@ -2730,6 +2902,8 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
     vaelor.engaged = true;
     vaelor.state = 'HOVER_STALK';
     vaelor.attackCooldown = 0.85;
+    vaelor.beamSequenceCooldown = 8.5;
+    vaelor.otherAttacksSinceBeam = 0;
     ctx.showBossHUD(vaelor, 'theme-violet');
     ctx.audio.setMusicTrack('vaelor');
     ctx.audio.playBossRoar();
@@ -2765,11 +2939,63 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
     vaelor.geysers.push(pillarVfx);
   };
 
+  const spawnSkyBeam = (tx: number, tz: number) => {
+    let dx = tx - ECLIPSE_ARENA.x;
+    let dz = tz - ECLIPSE_ARENA.z;
+    let d = Math.hypot(dx, dz);
+    // Keep beams within arena ring & slightly outside Vaelor's immediate core so close-range shield-breakers can dodge fairly
+    if (d < 2.85) {
+      const fallbackAngle = Math.atan2(dz, dx) || Math.random() * Math.PI * 2;
+      dx = Math.cos(fallbackAngle) * 2.95;
+      dz = Math.sin(fallbackAngle) * 2.95;
+      d = 2.95;
+    }
+    if (d > ECLIPSE_ARENA.bossMaxDist) {
+      dx = (dx / d) * ECLIPSE_ARENA.bossMaxDist;
+      dz = (dz / d) * ECLIPSE_ARENA.bossMaxDist;
+    }
+    const sb = createVaelorSkyBeamVfx(ECLIPSE_ARENA.x + dx, ECLIPSE_ARENA.floorY, ECLIPSE_ARENA.z + dz, 0.68);
+    ctx.scene.add(sb.ring);
+    ctx.scene.add(sb.beamGroup);
+    vaelor.skyBeams.push(sb);
+  };
+
+  vaelor.shieldHitFlash = Math.max(0, vaelor.shieldHitFlash - dt * 4.6);
+  const shieldIntegrity =
+    vaelor.shieldMaxHp > 0 ? clamp(vaelor.shieldHp / vaelor.shieldMaxHp, 0, 1) : 1.0;
+
   for (let i = 0; i < vaelor.telegraphs.length; i++) {
     const t = vaelor.telegraphs[i];
     t.age += dt;
     t.mat.uniforms.uTime.value = elapsed;
     t.mat.uniforms.uProgress.value = clamp(t.age / Math.max(0.1, t.duration), 0, 1);
+  }
+
+  for (let i = vaelor.skyBeams.length - 1; i >= 0; i--) {
+    const sb = vaelor.skyBeams[i];
+    if (!sb.struck) {
+      sb.timer -= dt;
+      if (sb.timer <= 0) {
+        sb.struck = true;
+        sb.ring.visible = false;
+        sb.beamGroup.visible = true;
+        ctx.audio.playEclipseBurst(false);
+        ctx.vfx.triggerShake(0.2);
+        ctx.vfx.spawnBurst(new THREE.Vector3(sb.x, ECLIPSE_ARENA.floorY + 0.65, sb.z), 0xfde047, 12, 2.4);
+        ctx.vfx.spawnBurst(new THREE.Vector3(sb.x, ECLIPSE_ARENA.floorY + 1.0, sb.z), 0xe879f9, 10, 2.0);
+        if (Math.hypot(ctx.playerPos.x - sb.x, ctx.playerPos.z - sb.z) < 2.35) {
+          ctx.damagePlayer(18);
+        }
+      }
+    }
+    updateVaelorSkyBeamVfx(sb, dt, elapsed);
+    if (sb.struck && sb.fade <= 0) {
+      ctx.scene.remove(sb.ring);
+      disposeObject3D(sb.ring);
+      ctx.scene.remove(sb.beamGroup);
+      disposeObject3D(sb.beamGroup);
+      vaelor.skyBeams.splice(i, 1);
+    }
   }
 
   for (let i = vaelor.meteors.length - 1; i >= 0; i--) {
@@ -2836,10 +3062,23 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
   const speedMult = vaelor.phase === 2 ? 1.32 : 1.0;
   vaelor.castPulse = Math.max(0, vaelor.castPulse - dt * 3.2);
 
+  // Tick down dedicated 3-stage Light Beam anti-spam cooldown only while fighting normally
+  const inBeamSequence =
+    vaelor.state === 'BEAM_WINDUP' ||
+    vaelor.state === 'BEAM_SWEEP' ||
+    vaelor.state === 'BEAM_SKY_BARRAGE' ||
+    vaelor.state === 'BEAM_ULTIMATE_CHARGE' ||
+    vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' ||
+    vaelor.state === 'BEAM_STUNNED';
+  if (vaelor.engaged && !inBeamSequence && vaelor.beamSequenceCooldown > 0) {
+    vaelor.beamSequenceCooldown = Math.max(0, vaelor.beamSequenceCooldown - dt);
+  }
+
   // Smooth damped pose targets for commanding Archon combat + dynamic seraphic wings
   let tBodyY = Math.sin(elapsed * 2.8) * 0.22;
   let tBodyPitch = 0;
   let tBodyTwist = 0;
+  let tBodyRoll = 0;
   let tHeadPitch = 0;
   let tLArmX = 0.12;
   let tLArmY = 0;
@@ -2893,14 +3132,55 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
 
     vaelor.attackCooldown -= dt * speedMult;
     if (vaelor.attackCooldown <= 0) {
+      // Anti-spam gate: requires BOTH cooldown (22-26s) AND at least 3 normal moves before repeating Light Beam
+      const beamReady =
+        vaelor.beamSequenceCooldown <= 0 && vaelor.otherAttacksSinceBeam >= 3;
       const roll = Math.random();
-      if (vaelor.phase === 2 && roll < 0.34) {
+      const triggerBeam =
+        beamReady && (vaelor.otherAttacksSinceBeam >= 5 || roll >= 0.72);
+
+      if (triggerBeam) {
+        // Teleport to center with a clear fair reaction windup & breakable arcane shield dome!
+        ctx.vfx.spawnBurst(vaelor.pos, 0xc084fc, 14, 2.2);
+        vaelor.pos.x = ECLIPSE_ARENA.x;
+        vaelor.pos.z = ECLIPSE_ARENA.z;
+        ctx.vfx.spawnBurst(vaelor.pos, 0xfde047, 16, 2.5);
+        ctx.audio.playDash();
+        ctx.audio.playBossWindup();
+
+        vaelor.state = 'BEAM_WINDUP';
+        vaelor.beamWindupDuration = vaelor.phase === 2 ? 0.88 : 0.98;
+        vaelor.stateTimer = vaelor.beamWindupDuration;
+        vaelor.beamHitCooldown = 0;
+        vaelor.shieldMaxHp = vaelor.phase === 2 ? 285 : 220;
+        vaelor.shieldHp = vaelor.shieldMaxHp;
+        vaelor.shieldHitFlash = 0;
+        vaelor.shieldStage = 1;
+        vaelor.otherAttacksSinceBeam = 0;
+        vaelor.beamSequenceCooldown = vaelor.phase === 2 ? 22.0 : 26.0;
+        vaelor.beamAngle =
+          Math.atan2(ctx.playerPos.z - ECLIPSE_ARENA.z, ctx.playerPos.x - ECLIPSE_ARENA.x) - 0.98;
+        vaelor.yaw = Math.atan2(Math.cos(vaelor.beamAngle), Math.sin(vaelor.beamAngle));
+
+        if (vaelor.beamShield) {
+          ctx.scene.remove(vaelor.beamShield.group);
+          disposeObject3D(vaelor.beamShield.group);
+        }
+        vaelor.beamShield = createVaelorBeamShieldVfx(
+          ECLIPSE_ARENA.x,
+          ECLIPSE_ARENA.floorY,
+          ECLIPSE_ARENA.z,
+        );
+        ctx.scene.add(vaelor.beamShield.group);
+      } else if (vaelor.phase === 2 && roll < 0.36) {
+        vaelor.otherAttacksSinceBeam++;
         vaelor.state = 'CONVERGENCE';
         vaelor.subCount = 3;
         vaelor.subTimer = 0.15;
         vaelor.castSide = 1;
         ctx.audio.playBossWindup();
-      } else if (roll < 0.56) {
+      } else if (roll < 0.64) {
+        vaelor.otherAttacksSinceBeam++;
         vaelor.state = 'BLINK_WARN';
         vaelor.stateTimer = 0.46;
         vaelor.swingHitDone = false;
@@ -2917,26 +3197,58 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
         warnRing.position.set(vaelor.pos.x, ECLIPSE_ARENA.floorY + 0.14, vaelor.pos.z);
         ctx.scene.add(warnRing);
         vaelor.telegraphs.push({ mesh: warnRing, mat: warnMat, age: 0, duration: 0.46 });
-      } else if (roll < 0.8) {
+      } else {
+        vaelor.otherAttacksSinceBeam++;
         vaelor.state = 'METEOR_CAST';
         vaelor.subCount = vaelor.phase === 2 ? 6 : 5;
         vaelor.subTimer = 0.15;
         vaelor.castSide = 1;
         ctx.audio.playBossWindup();
-      } else {
-        vaelor.state = 'BEAM_SWEEP';
-        vaelor.stateTimer = 2.6;
-        vaelor.beamHitCooldown = 0;
-        vaelor.pos.x = ECLIPSE_ARENA.x;
-        vaelor.pos.z = ECLIPSE_ARENA.z;
-        vaelor.beamAngle =
-          Math.atan2(ctx.playerPos.z - ECLIPSE_ARENA.z, ctx.playerPos.x - ECLIPSE_ARENA.x) - 0.9;
-        vaelor.yaw = Math.atan2(Math.cos(vaelor.beamAngle), Math.sin(vaelor.beamAngle));
-        ctx.audio.playLaserHum();
-        vaelor.beamMesh = createEclipseBeamVfx(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 1.15, ECLIPSE_ARENA.z);
-        vaelor.beamMesh.group.rotation.y = -vaelor.beamAngle;
-        ctx.scene.add(vaelor.beamMesh.group);
       }
+    }
+  } else if (vaelor.state === 'BEAM_WINDUP') {
+    // Stage 1 Windup: Coiled asymmetric duelist draw — left arm aims along beam telegraph, right draws back charging!
+    vaelor.stateTimer -= dt;
+    const chargeProg = clamp(1.0 - vaelor.stateTimer / Math.max(0.1, vaelor.beamWindupDuration), 0, 1);
+    const beamTargetYaw = Math.atan2(Math.cos(vaelor.beamAngle), Math.sin(vaelor.beamAngle));
+    vaelor.yaw = dampAngle(vaelor.yaw, beamTargetYaw, 14, dt);
+
+    tBodyY = 0.24 + chargeProg * 0.24;
+    tBodyPitch = lerp(-0.18, 0.04, chargeProg);
+    tBodyTwist = lerp(-0.52, -0.34, chargeProg);
+    tBodyRoll = lerp(0.12, -0.06, chargeProg);
+    tHeadPitch = -0.06;
+    // Left arm points ahead locking the target angle; Right sword arm coils back then snaps forward!
+    tLArmX = lerp(-1.45, 0.18, chargeProg * chargeProg);
+    tLArmY = lerp(0.12, -0.34, chargeProg);
+    tLArmZ = lerp(0.16, -0.62, chargeProg);
+    tRArmX = lerp(-0.55, -1.56, chargeProg);
+    tRArmY = lerp(-0.48, 0.04, chargeProg);
+    tRArmZ = lerp(-0.42, 0.06, chargeProg);
+    tWingSpread = lerp(-0.24, 0.44, chargeProg);
+    dampRate = 13;
+
+    if (vaelor.beamShield) {
+      updateVaelorBeamShieldVfx(
+        vaelor.beamShield,
+        dt,
+        elapsed,
+        chargeProg,
+        true,
+        vaelor.beamAngle,
+        shieldIntegrity,
+        vaelor.shieldHitFlash,
+      );
+    }
+
+    if (vaelor.stateTimer <= 0) {
+      vaelor.state = 'BEAM_SWEEP';
+      vaelor.stateTimer = 2.85;
+      vaelor.beamHitCooldown = 0;
+      ctx.audio.playLaserHum();
+      vaelor.beamMesh = createEclipseBeamVfx(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 1.15, ECLIPSE_ARENA.z);
+      vaelor.beamMesh.group.rotation.y = -vaelor.beamAngle;
+      ctx.scene.add(vaelor.beamMesh.group);
     }
   } else if (vaelor.state === 'BLINK_WARN') {
     // Coiled shadow-blink pose: wings folded inward tight, twin greatswords raised crossed overhead
@@ -3029,21 +3341,41 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       }
     }
   } else if (vaelor.state === 'BEAM_SWEEP') {
+    // STAGE 1 ANIMATION: Asymmetric One-Handed Solar Channeling Sweep with Dynamic Banking Lean!
     vaelor.stateTimer -= dt;
     vaelor.beamHitCooldown = Math.max(0, vaelor.beamHitCooldown - dt);
     vaelor.beamAngle += (vaelor.phase === 2 ? 2.45 : 2.0) * dt;
 
-    // Continuously align Vaelor's body and twin outstretched blades directly with the sweeping laser!
     const beamTargetYaw = Math.atan2(Math.cos(vaelor.beamAngle), Math.sin(vaelor.beamAngle));
     vaelor.yaw = dampAngle(vaelor.yaw, beamTargetYaw, 18, dt);
-    tBodyY = 0.25 + Math.sin(elapsed * 8.0) * 0.06;
-    tBodyPitch = -0.15;
-    tLArmX = -1.48;
-    tRArmX = -1.48;
-    tLArmZ = 0.28;
-    tRArmZ = -0.28;
-    tWingSpread = 0.48;
-    dampRate = 14;
+    const recoil = Math.sin(elapsed * 26.0) * 0.032;
+    tBodyY = 0.34 + Math.sin(elapsed * 6.5) * 0.08;
+    tBodyPitch = 0.14;
+    tBodyTwist = -0.34;
+    tBodyRoll = -0.15;
+    tHeadPitch = 0.06;
+    // Right blade thrusts dead-forward focusing the laser; Left arm sweeps wide & back for aerodynamic balance
+    tRArmX = -1.58 + recoil;
+    tRArmY = 0.06;
+    tRArmZ = 0.06;
+    tLArmX = 0.32 - recoil * 0.5;
+    tLArmY = -0.36;
+    tLArmZ = -0.72;
+    tWingSpread = 0.52 + Math.sin(elapsed * 9.0) * 0.06;
+    dampRate = 15;
+
+    if (vaelor.beamShield) {
+      updateVaelorBeamShieldVfx(
+        vaelor.beamShield,
+        dt,
+        elapsed,
+        1.0,
+        false,
+        vaelor.beamAngle,
+        shieldIntegrity,
+        vaelor.shieldHitFlash,
+      );
+    }
 
     if (vaelor.beamMesh) {
       vaelor.beamMesh.group.rotation.y = -vaelor.beamAngle;
@@ -3077,14 +3409,401 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       }
     }
     if (vaelor.stateTimer <= 0) {
+      // Stage 1 finished & shield STILL stands -> Advance to Stage 2: Sky-Falling Light Beam Barrage!
       if (vaelor.beamMesh) {
         ctx.scene.remove(vaelor.beamMesh.group);
         disposeObject3D(vaelor.beamMesh.group);
         vaelor.beamMesh = null;
       }
+      vaelor.state = 'BEAM_SKY_BARRAGE';
+      vaelor.shieldStage = 2;
+      vaelor.subCount = vaelor.phase === 2 ? 13 : 11;
+      vaelor.subTimer = 0.22;
+      vaelor.stateTimer = 4.25;
+      vaelor.castSide = 1;
+      ctx.audio.playBossWindup();
+      ctx.vfx.spawnBurst(new THREE.Vector3(vaelor.pos.x, vaelor.pos.y + 1.5, vaelor.pos.z), 0xfde047, 18, 3.0);
+    }
+  } else if (vaelor.state === 'BEAM_SKY_BARRAGE') {
+    // STAGE 2 ANIMATION: Imperial Celestial Conductor — alternating overhead sword-strikes conducting sky beams!
+    vaelor.stateTimer -= dt;
+    vaelor.yaw = dampAngle(vaelor.yaw, Math.atan2(toPX, toPZ), 6.5, dt);
+    const pulse = vaelor.castPulse;
+    const side = vaelor.castSide;
+    tBodyY = 1.15 + Math.sin(elapsed * 4.5) * 0.14 + pulse * 0.24;
+    tBodyPitch = -0.24 + pulse * 0.12;
+    tBodyTwist = side * (0.24 + pulse * 0.34);
+    tBodyRoll = -side * (0.1 + pulse * 0.1);
+    tHeadPitch = -0.34;
+    // Active conducting arm snaps down from high overhead as each beam drops; off-hand holds skyward
+    tLArmX = side < 0 ? lerp(-2.82, -1.38, pulse) : -2.42;
+    tRArmX = side > 0 ? lerp(-2.82, -1.38, pulse) : -2.42;
+    tLArmY = side < 0 ? -0.24 * pulse : 0.14;
+    tRArmY = side > 0 ? 0.24 * pulse : -0.14;
+    tLArmZ = side < 0 ? -0.58 : -0.26;
+    tRArmZ = side > 0 ? 0.58 : 0.26;
+    tWingSpread = 0.3 + pulse * 0.4;
+    dampRate = 14;
+
+    if (vaelor.beamShield) {
+      updateVaelorBeamShieldVfx(
+        vaelor.beamShield,
+        dt,
+        elapsed,
+        1.0,
+        false,
+        0,
+        shieldIntegrity,
+        vaelor.shieldHitFlash,
+      );
+    }
+
+    if (vaelor.subCount > 0) {
+      vaelor.subTimer -= dt;
+      if (vaelor.subTimer <= 0) {
+        vaelor.castPulse = 1.0;
+        vaelor.castSide = -vaelor.castSide;
+        const idx = vaelor.subCount;
+        if (idx % 2 === 1) {
+          const sx = ctx.playerPos.x + (Math.random() - 0.5) * 4.2;
+          const sz = ctx.playerPos.z + (Math.random() - 0.5) * 4.2;
+          spawnSkyBeam(sx, sz);
+        } else {
+          const ang = elapsed * 2.1 + idx * 1.38 + (Math.random() - 0.5) * 0.45;
+          const rad = 5.2 + Math.random() * 12.2;
+          spawnSkyBeam(ECLIPSE_ARENA.x + Math.cos(ang) * rad, ECLIPSE_ARENA.z + Math.sin(ang) * rad);
+        }
+        vaelor.subCount--;
+        vaelor.subTimer = vaelor.phase === 2 ? 0.28 : 0.33;
+      }
+    }
+
+    if (vaelor.subCount <= 0 && vaelor.stateTimer <= 0) {
+      // Stage 2 finished & shield STILL intact -> Advance to Stage 3A: Elevated Celestial Energy Orb Summon!
+      vaelor.state = 'BEAM_ULTIMATE_CHARGE';
+      vaelor.shieldStage = 3;
+      vaelor.stateTimer = 2.65;
+      ctx.audio.playBossRoar();
+      ctx.audio.playBossWindup();
+      ctx.vfx.triggerShake(0.28);
+      ctx.vfx.spawnBurst(
+        new THREE.Vector3(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 11.0, ECLIPSE_ARENA.z),
+        0xfde047,
+        24,
+        3.8,
+      );
+      if (vaelor.giantBeam) {
+        ctx.scene.remove(vaelor.giantBeam.group);
+        disposeObject3D(vaelor.giantBeam.group);
+      }
+      vaelor.giantBeam = createVaelorGiantBeamVfx(
+        ECLIPSE_ARENA.x,
+        ECLIPSE_ARENA.floorY + 10.6,
+        ECLIPSE_ARENA.z,
+      );
+      ctx.scene.add(vaelor.giantBeam.group);
+    }
+  } else if (vaelor.state === 'BEAM_ULTIMATE_CHARGE') {
+    // STAGE 3A ANIMATION: Messianic Ascension — arms sweep from crucifixion stance up to cradle the HIGH Celestial Orb!
+    vaelor.stateTimer -= dt;
+    const chargeT = clamp(1.0 - vaelor.stateTimer / 2.65, 0, 1);
+    const smoothC = chargeT * chargeT * (3 - 2 * chargeT);
+    vaelor.yaw = dampAngle(vaelor.yaw, Math.atan2(toPX, toPZ), 8.5, dt);
+
+    tBodyY = lerp(0.95, 1.65, smoothC) + Math.sin(elapsed * 14.0) * 0.04;
+    tBodyPitch = lerp(-0.1, -0.26, smoothC);
+    tBodyRoll = Math.sin(elapsed * 5.0) * 0.04;
+    tHeadPitch = lerp(-0.22, -0.46, smoothC);
+    // Sweep both arms from wide outward embrace UPWARD directly toward the elevated Eclipse Sun Orb!
+    tLArmX = lerp(-1.85, -2.86, smoothC);
+    tRArmX = lerp(-1.85, -2.86, smoothC);
+    tLArmZ = lerp(-0.98, -0.34, smoothC);
+    tRArmZ = lerp(0.98, 0.34, smoothC);
+    tWingSpread = lerp(0.32, 0.74, smoothC);
+    dampRate = 10;
+
+    if (vaelor.beamShield) {
+      updateVaelorBeamShieldVfx(
+        vaelor.beamShield,
+        dt,
+        elapsed,
+        1.0,
+        false,
+        0,
+        shieldIntegrity,
+        vaelor.shieldHitFlash,
+      );
+    }
+
+    if (vaelor.giantBeam) {
+      // Positioned HIGH above Vaelor's outstretched hands (~3.8m air gap above crown!) so body is 100% unobstructed
+      const orbY = ECLIPSE_ARENA.floorY + lerp(10.6, 11.8, smoothC);
+      const handsTopY = ECLIPSE_ARENA.floorY + 1.8 + vaelor.bodyGroup.position.y + 3.65;
+      vaelor.giantBeam.lanceGroup.position.set(ECLIPSE_ARENA.x, orbY, ECLIPSE_ARENA.z);
+      vaelor.giantBeam.lanceGroup.lookAt(ctx.playerPos.x, ECLIPSE_ARENA.floorY + 0.9, ctx.playerPos.z);
+      updateVaelorGiantBeamVfx(vaelor.giantBeam, dt, elapsed, lerp(0.28, 1.05, smoothC), false, handsTopY);
+    }
+
+    if (vaelor.stateTimer <= 0) {
+      // Shield was NOT broken in time -> Launch Stage 3B Dramatic 3-Beat Ultimate Cutscene!
+      vaelor.state = 'BEAM_ULTIMATE_CINEMATIC';
+      vaelor.ultCineTimer = 0;
+      vaelor.ultCineDuration = 3.55;
+      vaelor.ultTargetPos.set(ctx.playerPos.x, ECLIPSE_ARENA.floorY + 0.55, ctx.playerPos.z);
+      vaelor.ultThrown = false;
+      vaelor.ultDetonated = false;
+      ctx.audio.playBossRoar();
+      ctx.audio.playLaserHum();
+    }
+  } else if (vaelor.state === 'BEAM_ULTIMATE_CINEMATIC') {
+    // STAGE 3B ANIMATION: 3-Beat Anime Cutscene — Gather High Above Hands -> Arch-Back Windup -> Overhead Hurl -> Cataclysm!
+    vaelor.ultCineTimer += dt;
+    const t = vaelor.ultCineTimer;
+    const targetYaw = Math.atan2(
+      vaelor.ultTargetPos.x - vaelor.pos.x,
+      vaelor.ultTargetPos.z - vaelor.pos.z,
+    );
+    vaelor.yaw = dampAngle(vaelor.yaw, targetYaw, 14, dt);
+
+    if (vaelor.beamShield && !vaelor.ultDetonated) {
+      updateVaelorBeamShieldVfx(
+        vaelor.beamShield,
+        dt,
+        elapsed,
+        1.0,
+        false,
+        0,
+        shieldIntegrity,
+        0,
+      );
+    }
+
+    const handsTopY = ECLIPSE_ARENA.floorY + 1.8 + vaelor.bodyGroup.position.y + 3.7;
+
+    if (t < 0.95) {
+      // Beat 1 (0.0 -> 0.95s): Levitate & channel full eclipse power UP into the colossal elevated Energy Orb!
+      const p = clamp(t / 0.95, 0, 1);
+      tBodyY = lerp(1.65, 1.95, p) + Math.sin(elapsed * 16.0) * 0.04;
+      tBodyPitch = -0.22;
+      tHeadPitch = -0.46;
+      tLArmX = -2.92;
+      tRArmX = -2.92;
+      tLArmZ = -0.34;
+      tRArmZ = 0.34;
+      tWingSpread = lerp(0.74, 0.86, p);
+      dampRate = 12;
+
+      if (vaelor.giantBeam) {
+        vaelor.giantBeam.lanceGroup.position.set(
+          ECLIPSE_ARENA.x,
+          ECLIPSE_ARENA.floorY + lerp(11.8, 12.4, p),
+          ECLIPSE_ARENA.z,
+        );
+        vaelor.giantBeam.lanceGroup.lookAt(vaelor.ultTargetPos);
+        updateVaelorGiantBeamVfx(vaelor.giantBeam, dt, elapsed, lerp(1.05, 1.36, p), false, handsTopY);
+      }
+    } else if (t < 1.3) {
+      // Beat 2 (0.95 -> 1.30s): Dramatic arch-back windup & wing tuck coiling for the colossal overhead hurl!
+      const p = clamp((t - 0.95) / 0.35, 0, 1);
+      tBodyY = lerp(1.95, 2.15, p);
+      tBodyPitch = lerp(-0.22, -0.45, p);
+      tHeadPitch = -0.36;
+      tLArmX = lerp(-2.92, -3.22, p);
+      tRArmX = lerp(-2.92, -3.22, p);
+      tLArmZ = lerp(-0.34, -0.16, p);
+      tRArmZ = lerp(0.34, 0.16, p);
+      tWingSpread = lerp(0.86, -0.18, p);
+      dampRate = 16;
+
+      if (vaelor.giantBeam) {
+        vaelor.giantBeam.lanceGroup.position.set(
+          ECLIPSE_ARENA.x,
+          ECLIPSE_ARENA.floorY + lerp(12.4, 12.95, p),
+          ECLIPSE_ARENA.z,
+        );
+        vaelor.giantBeam.lanceGroup.lookAt(vaelor.ultTargetPos);
+        updateVaelorGiantBeamVfx(vaelor.giantBeam, dt, elapsed, lerp(1.36, 1.18, p), false, handsTopY);
+      }
+    } else if (t < 1.82) {
+      // Beat 3 (1.30 -> 1.82s): Explosive full-body forward whip & overhead throw hurling the Energy Orb from high sky!
+      if (!vaelor.ultThrown) {
+        vaelor.ultThrown = true;
+        ctx.audio.playEclipseBurst(true);
+        ctx.audio.playSwordSwing(3);
+        ctx.vfx.triggerShake(0.36);
+        ctx.vfx.spawnBurst(
+          new THREE.Vector3(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 12.9, ECLIPSE_ARENA.z),
+          0xfde047,
+          24,
+          4.2,
+        );
+      }
+      const flyT = clamp((t - 1.3) / 0.52, 0, 1);
+      const ease = flyT * flyT;
+      const throwPose = clamp(flyT * 2.2, 0, 1);
+      tBodyY = lerp(2.15, 1.32, throwPose);
+      tBodyPitch = lerp(-0.44, 0.54, throwPose);
+      tHeadPitch = lerp(-0.3, 0.24, throwPose);
+      tLArmX = lerp(-3.2, -0.78, throwPose);
+      tRArmX = lerp(-3.2, -0.78, throwPose);
+      tLArmZ = lerp(-0.16, 0.26, throwPose);
+      tRArmZ = lerp(0.16, -0.26, throwPose);
+      tWingSpread = lerp(-0.18, 0.96, throwPose);
+      dampRate = 22;
+
+      if (vaelor.giantBeam) {
+        // High sweeping parabolic descent from sky height down directly onto the player!
+        const arcLift = Math.sin(flyT * Math.PI) * 1.45;
+        vaelor.giantBeam.lanceGroup.position.set(
+          lerp(ECLIPSE_ARENA.x, vaelor.ultTargetPos.x, ease),
+          lerp(ECLIPSE_ARENA.floorY + 12.95, vaelor.ultTargetPos.y + 0.65, ease) + arcLift,
+          lerp(ECLIPSE_ARENA.z, vaelor.ultTargetPos.z, ease),
+        );
+        vaelor.giantBeam.lanceGroup.lookAt(vaelor.ultTargetPos);
+        updateVaelorGiantBeamVfx(vaelor.giantBeam, dt, elapsed, 1.28, true, 0);
+      }
+    } else {
+      // Beat 4 (1.82 -> 3.55s): FULL-RING CATACLYSM BLAST dealing massive 45–50 damage across Eclipse Peak!
+      if (!vaelor.ultDetonated) {
+        vaelor.ultDetonated = true;
+        if (vaelor.beamShield) {
+          ctx.scene.remove(vaelor.beamShield.group);
+          disposeObject3D(vaelor.beamShield.group);
+          vaelor.beamShield = null;
+        }
+        if (vaelor.giantBeam) {
+          vaelor.giantBeam.lanceGroup.visible = false;
+          vaelor.giantBeam.tetherMesh.visible = false;
+          vaelor.giantBeam.blastGroup.visible = true;
+          vaelor.giantBeam.blastGroup.position.set(
+            ECLIPSE_ARENA.x,
+            ECLIPSE_ARENA.floorY,
+            ECLIPSE_ARENA.z,
+          );
+          vaelor.giantBeam.detonated = true;
+          vaelor.giantBeam.blastAge = 0;
+        }
+        ctx.audio.playSupernovaExplosion();
+        ctx.audio.playEclipseBurst(true);
+        ctx.vfx.triggerShake(0.85);
+        ctx.vfx.spawnBurst(vaelor.ultTargetPos, 0xfde047, 36, 6.2);
+        ctx.vfx.spawnBurst(
+          new THREE.Vector3(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 1.6, ECLIPSE_ARENA.z),
+          0xe879f9,
+          44,
+          8.5,
+        );
+        ctx.vfx.spawnBurst(
+          new THREE.Vector3(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 2.2, ECLIPSE_ARENA.z),
+          0xff2a4a,
+          28,
+          7.2,
+        );
+        if (pDist < ECLIPSE_ARENA.leashDist && !ctx.playerDead) {
+          ctx.damagePlayer(vaelor.phase === 2 ? 50 : 45, true);
+        }
+      }
+
+      const settleT = clamp((t - 1.82) / 1.73, 0, 1);
+      tBodyY = lerp(1.32, 0.28, settleT);
+      tBodyPitch = lerp(0.46, 0.04, settleT);
+      tHeadPitch = lerp(0.22, 0, settleT);
+      tLArmX = lerp(-0.78, 0.16, settleT);
+      tRArmX = lerp(-0.78, 0.16, settleT);
+      tLArmZ = lerp(0.26, 0.14, settleT);
+      tRArmZ = lerp(-0.26, -0.14, settleT);
+      tWingSpread = lerp(0.92, 0.16, settleT);
+      dampRate = 8.5;
+
+      if (vaelor.giantBeam) {
+        updateVaelorGiantBeamVfx(vaelor.giantBeam, dt, elapsed, 1.0, false, 0);
+      }
+    }
+
+    if (t >= vaelor.ultCineDuration) {
+      if (vaelor.giantBeam) {
+        ctx.scene.remove(vaelor.giantBeam.group);
+        disposeObject3D(vaelor.giantBeam.group);
+        vaelor.giantBeam = null;
+      }
+      if (vaelor.beamShield) {
+        ctx.scene.remove(vaelor.beamShield.group);
+        disposeObject3D(vaelor.beamShield.group);
+        vaelor.beamShield = null;
+      }
+      vaelor.shieldHp = 0;
+      vaelor.shieldMaxHp = 0;
+      vaelor.shieldHitFlash = 0;
+      vaelor.shieldStage = 0;
+      vaelor.ultThrown = false;
+      vaelor.ultDetonated = false;
+      vaelor.beamSequenceCooldown = vaelor.phase === 2 ? 22.0 : 26.0;
+      vaelor.otherAttacksSinceBeam = 0;
       vaelor.state = 'RECOVER';
-      vaelor.stateTimer = 1.2;
-      vaelor.attackCooldown = 1.2;
+      vaelor.stateTimer = 1.45;
+      vaelor.attackCooldown = 1.45;
+    }
+  } else if (vaelor.state === 'BEAM_STUNNED') {
+    // Paralyzed by backfired beam overload: hunched, convulsing with crackling RED electric shock arcs
+    vaelor.stateTimer -= dt;
+    const jolt = Math.sin(elapsed * 46.0);
+    const joltAlt = Math.cos(elapsed * 33.0);
+
+    tBodyY = -0.68 + jolt * 0.04;
+    tBodyPitch = 0.34 + joltAlt * 0.06;
+    tBodyTwist = jolt * 0.14;
+    tBodyRoll = joltAlt * 0.08;
+    tHeadPitch = 0.42 + jolt * 0.09;
+    tLArmX = 0.58 + jolt * 0.12;
+    tRArmX = 0.58 - jolt * 0.12;
+    tLArmZ = 0.46;
+    tRArmZ = -0.46;
+    tWingSpread = -0.42 + joltAlt * 0.06;
+    dampRate = 18;
+
+    // Pulse red electric overload strobe across Vaelor's obsidian armor
+    if (vaelor.hitFlashTimer <= 0) {
+      const redPulse = 0.25 + (jolt * 0.5 + 0.5) * 0.55;
+      vaelor.hitFlashMat[0].emissive.setHex(0xff1e2d);
+      vaelor.hitFlashMat[0].emissiveIntensity = redPulse;
+    }
+
+    if (vaelor.redShockVfx) {
+      updateVaelorRedShockVfx(vaelor.redShockVfx, vaelor.pos.x, vaelor.pos.y, vaelor.pos.z, dt, elapsed);
+      vaelor.redShockVfx.sparkTimer -= dt;
+      if (vaelor.redShockVfx.sparkTimer <= 0) {
+        vaelor.redShockVfx.sparkTimer = 0.11;
+        ctx.vfx.spawnBurst(
+          new THREE.Vector3(
+            vaelor.pos.x + (Math.random() - 0.5) * 1.4,
+            vaelor.pos.y + (Math.random() - 0.2) * 1.6,
+            vaelor.pos.z + (Math.random() - 0.5) * 1.4,
+          ),
+          Math.random() < 0.7 ? 0xff1e2d : 0xff8a95,
+          4,
+          1.9,
+        );
+      }
+      vaelor.redShockVfx.sfxTimer -= dt;
+      if (vaelor.redShockVfx.sfxTimer <= 0) {
+        vaelor.redShockVfx.sfxTimer = 0.42 + Math.random() * 0.24;
+        ctx.audio.playElectricShock(false);
+      }
+    }
+
+    if (vaelor.stateTimer <= 0) {
+      if (vaelor.redShockVfx) {
+        ctx.scene.remove(vaelor.redShockVfx.group);
+        disposeObject3D(vaelor.redShockVfx.group);
+        vaelor.redShockVfx = null;
+      }
+      vaelor.hitFlashMat[0].emissive.setHex(0x000000);
+      vaelor.hitFlashMat[0].emissiveIntensity = 0;
+      ctx.vfx.spawnBurst(vaelor.pos, 0xc084fc, 14, 2.2);
+      vaelor.beamSequenceCooldown = vaelor.phase === 2 ? 22.0 : 26.0;
+      vaelor.otherAttacksSinceBeam = 0;
+      vaelor.state = 'HOVER_STALK';
+      vaelor.attackCooldown = 0.9;
     }
   } else if (vaelor.state === 'CONVERGENCE') {
     vaelor.yaw = dampAngle(vaelor.yaw, Math.atan2(toPX, toPZ), 9, dt);
@@ -3150,6 +3869,7 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
   vaelor.bodyGroup.position.y = damp(vaelor.bodyGroup.position.y, tBodyY, dampRate, dt);
   vaelor.bodyGroup.rotation.x = damp(vaelor.bodyGroup.rotation.x, tBodyPitch, dampRate, dt);
   vaelor.bodyGroup.rotation.y = damp(vaelor.bodyGroup.rotation.y, tBodyTwist, dampRate, dt);
+  vaelor.bodyGroup.rotation.z = damp(vaelor.bodyGroup.rotation.z, tBodyRoll, dampRate, dt);
   vaelor.headGroup.rotation.x = damp(vaelor.headGroup.rotation.x, tHeadPitch, dampRate, dt);
   vaelor.leftArm.rotation.x = damp(vaelor.leftArm.rotation.x, tLArmX, dampRate, dt);
   vaelor.leftArm.rotation.y = damp(vaelor.leftArm.rotation.y, tLArmY, dampRate, dt);

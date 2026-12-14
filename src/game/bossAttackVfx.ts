@@ -1356,6 +1356,858 @@ export function updateEclipseBeamVfx(beam: EclipseBeamVfx, dt: number, elapsed: 
 }
 
 // =========================================================================
+// 8B. VAELOR — BREAKABLE ARCANE BEAM SHIELD DOME & PRE-FIRE AIM LINE
+// =========================================================================
+export interface VaelorBeamShieldVfx {
+  group: THREE.Group;
+  domeMat: THREE.ShaderMaterial;
+  latticeMesh: THREE.Mesh;
+  baseRingOuter: THREE.Mesh;
+  baseRingInner: THREE.Mesh;
+  chargeCore: THREE.Mesh;
+  aimLineGroup: THREE.Group;
+  aimLineMat: THREE.MeshBasicMaterial;
+  light: THREE.PointLight | null;
+}
+
+export function createVaelorBeamShieldVfx(
+  x: number,
+  floorY: number,
+  z: number,
+): VaelorBeamShieldVfx {
+  const group = new THREE.Group();
+  group.position.set(x, floorY, z);
+
+  // 1. Translucent Fresnel + hexagonal arcane energy dome with dynamic crack/damage feedback
+  const domeMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uCharge: { value: 0 },
+      uIntegrity: { value: 1.0 },
+      uHitFlash: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uCharge;
+      uniform float uIntegrity;
+      uniform float uHitFlash;
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 2.1);
+        float scan = sin(vLocalPos.y * 8.5 - uTime * 7.2) * 0.5 + 0.5;
+        float hexA = abs(sin(vLocalPos.x * 5.2 + vLocalPos.z * 5.2 + uTime * 1.4));
+        float hexB = abs(sin(vLocalPos.x * 5.2 - vLocalPos.z * 5.2 - uTime * 1.1));
+        float lattice = smoothstep(0.86, 0.99, max(hexA, hexB));
+
+        // Fracture crack intensity grows dramatically as Shield HP drops
+        float dmg = 1.0 - clamp(uIntegrity, 0.0, 1.0);
+        float crackWave = abs(sin(vLocalPos.x * 7.5 + sin(vLocalPos.y * 6.0) * 1.8) * cos(vLocalPos.z * 7.5 - vLocalPos.y * 5.0));
+        float cracks = smoothstep(0.92 - dmg * 0.24, 0.99, 1.0 - crackWave) * dmg;
+
+        vec3 violetCol = vec3(0.76, 0.34, 1.0);
+        vec3 goldCol = vec3(1.0, 0.86, 0.32);
+        vec3 critCol = vec3(1.0, 0.24, 0.34);
+        vec3 col = mix(violetCol, goldCol, clamp(fresnel * 0.65 + lattice * 0.55 + uCharge * 0.25, 0.0, 1.0));
+        col = mix(col, critCol, clamp(cracks * 0.95 + dmg * 0.32, 0.0, 0.88));
+        col += vec3(1.0, 0.96, 0.82) * (lattice * 0.45 + uHitFlash * 0.95);
+
+        float baseFade = smoothstep(-0.35, 0.45, vLocalPos.y);
+        float alpha = (0.14 + fresnel * 0.54 + lattice * 0.22 + scan * 0.08 + cracks * 0.3 + uHitFlash * 0.35) * baseFade;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+      }
+    `,
+  });
+
+  const domeMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(2.42, 2), domeMat);
+  domeMesh.position.y = 1.45;
+  group.add(domeMesh);
+
+  // 2. Rotating golden faceted crystalline shield cage (clear breakable visual silhouette)
+  const latticeMesh = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(2.5, 1),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  latticeMesh.position.y = 1.45;
+  group.add(latticeMesh);
+
+  // 3. Anchored ground sigil pedestal rings right underneath the beam & shield
+  const baseRingOuter = new THREE.Mesh(
+    new THREE.TorusGeometry(2.52, 0.085, 8, 36),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  baseRingOuter.rotation.x = Math.PI * 0.5;
+  baseRingOuter.position.y = 0.22;
+  group.add(baseRingOuter);
+
+  const baseRingInner = new THREE.Mesh(
+    new THREE.TorusGeometry(1.88, 0.06, 8, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xe879f9,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  baseRingInner.rotation.x = Math.PI * 0.5;
+  baseRingInner.position.y = 0.28;
+  group.add(baseRingInner);
+
+  // 4. Unstable gathering starlight core visible during pre-fire windup
+  const chargeCore = new THREE.Mesh(
+    new THREE.SphereGeometry(0.52, 14, 14),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  chargeCore.position.y = 1.15;
+  group.add(chargeCore);
+
+  // 5. Crisp pre-fire beam warning line along the initial beam direction
+  const aimLineGroup = new THREE.Group();
+  aimLineGroup.position.y = 1.15;
+  const aimLineMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const aimBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 23.0, 8, 1, true), aimLineMat);
+  aimBeam.rotation.z = -Math.PI * 0.5;
+  aimBeam.position.x = 11.5;
+  aimLineGroup.add(aimBeam);
+
+  // Ground laser warning strip underneath the aim line for instant floor readability
+  const aimStrip = new THREE.Mesh(
+    new THREE.PlaneGeometry(23.0, 0.65),
+    new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  aimStrip.rotation.x = -Math.PI * 0.5;
+  aimStrip.position.set(11.5, -0.98, 0);
+  aimLineGroup.add(aimStrip);
+  group.add(aimLineGroup);
+
+  const light = acquirePooledLight(0xfde047, 4.2, 13, 1.8);
+  if (light) {
+    light.position.set(x, floorY + 1.8, z);
+    group.userData.pooledLight = light;
+  }
+
+  return {
+    group,
+    domeMat,
+    latticeMesh,
+    baseRingOuter,
+    baseRingInner,
+    chargeCore,
+    aimLineGroup,
+    aimLineMat,
+    light,
+  };
+}
+
+export function updateVaelorBeamShieldVfx(
+  shield: VaelorBeamShieldVfx,
+  dt: number,
+  elapsed: number,
+  chargeProgress: number,
+  showAimLine: boolean,
+  beamAngle: number,
+  integrity = 1.0,
+  hitFlash = 0.0,
+) {
+  shield.domeMat.uniforms.uTime.value = elapsed;
+  shield.domeMat.uniforms.uCharge.value = chargeProgress;
+  shield.domeMat.uniforms.uIntegrity.value = integrity;
+  shield.domeMat.uniforms.uHitFlash.value = hitFlash;
+
+  const spinBoost = 1.0 + (1.0 - integrity) * 1.4;
+  shield.latticeMesh.rotation.y += dt * 1.45 * spinBoost;
+  shield.latticeMesh.rotation.x += dt * 0.62 * spinBoost;
+  shield.baseRingOuter.rotation.z += dt * 2.2 * spinBoost;
+  shield.baseRingInner.rotation.z -= dt * 3.4 * spinBoost;
+
+  const pulse = 1.0 + Math.sin(elapsed * (14.0 + (1.0 - integrity) * 14.0)) * 0.035 + hitFlash * 0.06;
+  shield.latticeMesh.scale.setScalar(pulse);
+  (shield.latticeMesh.material as THREE.MeshBasicMaterial).color.setHex(
+    hitFlash > 0.1 ? 0xffffff : integrity < 0.35 ? 0xfb7185 : 0xfde047,
+  );
+
+  shield.chargeCore.visible = showAimLine;
+  shield.aimLineGroup.visible = showAimLine;
+  if (showAimLine) {
+    const coreScale = 0.45 + chargeProgress * 1.15 + Math.sin(elapsed * 28.0) * 0.09;
+    shield.chargeCore.scale.setScalar(coreScale);
+    shield.aimLineGroup.rotation.y = -beamAngle;
+    const flicker = 0.45 + chargeProgress * 0.5 + Math.sin(elapsed * 34.0) * 0.14;
+    shield.aimLineMat.opacity = Math.min(0.95, flicker);
+    const strip = shield.aimLineGroup.children[1] as THREE.Mesh;
+    (strip.material as THREE.MeshBasicMaterial).opacity = 0.28 + chargeProgress * 0.42;
+  }
+
+  if (shield.light) {
+    shield.light.intensity = 3.4 + chargeProgress * 2.6 + hitFlash * 3.2 + Math.sin(elapsed * 18.0) * 0.6;
+  }
+}
+
+// =========================================================================
+// 8D. VAELOR — STAGE 2 SKY-FALLING LIGHT BEAM BARRAGE
+// =========================================================================
+export interface VaelorSkyBeamVfx {
+  ring: THREE.Mesh;
+  ringMat: THREE.ShaderMaterial;
+  beamGroup: THREE.Group;
+  coreMesh: THREE.Mesh;
+  outerMesh: THREE.Mesh;
+  impactRing: THREE.Mesh;
+  x: number;
+  z: number;
+  floorY: number;
+  timer: number;
+  duration: number;
+  struck: boolean;
+  fade: number;
+  strikeAge: number;
+}
+
+export function createVaelorSkyBeamVfx(
+  x: number,
+  floorY: number,
+  z: number,
+  delay = 0.68,
+): VaelorSkyBeamVfx {
+  const ringMat = createTelegraphMaterial('eclipse', true);
+  const ring = new THREE.Mesh(new THREE.CircleGeometry(2.45, 28), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(x, floorY + 0.14, z);
+
+  const beamGroup = new THREE.Group();
+  beamGroup.position.set(x, floorY, z);
+  beamGroup.visible = false;
+
+  const H = 30.0;
+  // Blazing white-gold inner celestial beam column dropping straight from the heavens
+  const coreMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.58, H, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xfffde6,
+      transparent: true,
+      opacity: 0.96,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  coreMesh.position.y = H * 0.5;
+
+  // Radiant golden-violet plasma outer beam jacket
+  const outerMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.18, 1.52, H, 14, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0xe879f9,
+      transparent: true,
+      opacity: 0.64,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  outerMesh.position.y = H * 0.5;
+
+  // Expanding golden impact ring where the sky beam strikes the arena stone
+  const impactRing = new THREE.Mesh(
+    new THREE.TorusGeometry(1.15, 0.14, 8, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  impactRing.rotation.x = Math.PI * 0.5;
+  impactRing.position.y = 0.26;
+
+  beamGroup.add(outerMesh, coreMesh, impactRing);
+
+  return {
+    ring,
+    ringMat,
+    beamGroup,
+    coreMesh,
+    outerMesh,
+    impactRing,
+    x,
+    z,
+    floorY,
+    timer: delay,
+    duration: delay,
+    struck: false,
+    fade: 0.58,
+    strikeAge: 0,
+  };
+}
+
+export function updateVaelorSkyBeamVfx(b: VaelorSkyBeamVfx, dt: number, elapsed: number) {
+  if (!b.struck) {
+    b.ringMat.uniforms.uTime.value = elapsed;
+    b.ringMat.uniforms.uProgress.value = Math.min(1, Math.max(0, 1 - b.timer / Math.max(0.05, b.duration)));
+    return;
+  }
+
+  b.strikeAge += dt;
+  b.fade = Math.max(0, b.fade - dt);
+  const alpha = Math.min(1, b.fade / 0.44);
+
+  // Rapid downward slam from sky (0 -> 0.11s) then crisp radiant flare & dissolve
+  const dropT = Math.min(1, b.strikeAge / 0.11);
+  const startY = (1 - dropT) * 26.0;
+  b.beamGroup.position.y = b.floorY + startY;
+  const widthScale = 0.72 + Math.sin(dropT * Math.PI * 0.5) * 0.48 * alpha;
+  b.coreMesh.scale.set(widthScale, 1, widthScale);
+  b.outerMesh.scale.set(widthScale * 1.08, 1, widthScale * 1.08);
+  b.outerMesh.rotation.y += dt * 7.5;
+
+  (b.coreMesh.material as THREE.MeshBasicMaterial).opacity = alpha * 0.96;
+  (b.outerMesh.material as THREE.MeshBasicMaterial).opacity = alpha * 0.62;
+
+  b.impactRing.position.y = 0.26 - startY;
+  b.impactRing.visible = dropT > 0.75;
+  b.impactRing.scale.setScalar(1.0 + b.strikeAge * 3.8);
+  (b.impactRing.material as THREE.MeshBasicMaterial).opacity = alpha * 0.9;
+}
+
+// =========================================================================
+// 8E. VAELOR — STAGE 3 ELEVATED CELESTIAL ECLIPSE ENERGY ORB & CATACLYSM
+// =========================================================================
+export interface VaelorGiantBeamVfx {
+  group: THREE.Group;
+  lanceGroup: THREE.Group;
+  coreMat: THREE.MeshBasicMaterial;
+  plasmaMat: THREE.ShaderMaterial;
+  haloRings: THREE.Mesh[];
+  cometTail: THREE.Mesh;
+  tetherMesh: THREE.Mesh;
+  blastGroup: THREE.Group;
+  blastDome: THREE.Mesh;
+  blastRingA: THREE.Mesh;
+  blastRingB: THREE.Mesh;
+  light: THREE.PointLight | null;
+  blastAge: number;
+  detonated: boolean;
+}
+
+export function createVaelorGiantBeamVfx(x: number, y: number, z: number): VaelorGiantBeamVfx {
+  const group = new THREE.Group();
+
+  // 1. Elevated Celestial Eclipse Energy Orb (floats HIGH above Vaelor's raised hands!)
+  const lanceGroup = new THREE.Group();
+  lanceGroup.position.set(x, y, z);
+
+  // Blazing white-gold inner core star
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xfffef2,
+    transparent: true,
+    opacity: 0.98,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const coreSphere = new THREE.Mesh(new THREE.SphereGeometry(1.12, 22, 18), coreMat);
+  lanceGroup.add(coreSphere);
+
+  // Swirling turbulent violet-gold-crimson Eclipse Solar Plasma shell
+  const plasmaMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uIntensity: { value: 1.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = mv.xyz;
+        vNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      ${GLSL_NOISE_HELPERS}
+      void main() {
+        vec3 viewDir = normalize(-vViewPos);
+        float ndv = abs(dot(normalize(vNormal), viewDir));
+        float fresnel = pow(1.0 - ndv, 1.65);
+
+        float swirlA = fbm(vec2(vUv.x * 7.0 + uTime * 1.4, vUv.y * 5.0 - uTime * 2.1));
+        float swirlB = fbm(vec2(vUv.x * 11.0 - uTime * 1.8, vUv.y * 8.0 + uTime * 1.5));
+        float plasma = clamp(swirlA * 0.65 + swirlB * 0.55, 0.0, 1.0);
+
+        vec3 deepViolet = vec3(0.42, 0.08, 0.85);
+        vec3 crimsonArc = vec3(1.0, 0.2, 0.36);
+        vec3 solarGold = vec3(1.0, 0.9, 0.44);
+
+        vec3 col = mix(deepViolet, crimsonArc, smoothstep(0.28, 0.72, plasma));
+        col = mix(col, solarGold, clamp(fresnel * 1.15 + smoothstep(0.62, 0.95, plasma) * 0.7, 0.0, 1.0));
+        float alpha = clamp((0.42 + plasma * 0.42 + fresnel * 0.52) * uIntensity, 0.0, 0.95);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  const plasmaSphere = new THREE.Mesh(new THREE.SphereGeometry(1.86, 26, 20), plasmaMat);
+  lanceGroup.add(plasmaSphere);
+
+  // Soft outer solar corona aura
+  const coronaSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(2.38, 20, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.BackSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  lanceGroup.add(coronaSphere);
+
+  // 3 Tilted Gyroscopic Eclipse Astrolabe Rings orbiting the energy orb
+  const haloRings: THREE.Mesh[] = [];
+  const ringConfigs = [
+    { r: 2.55, tube: 0.075, color: 0xfde047, rx: Math.PI * 0.36, ry: 0.2 },
+    { r: 2.95, tube: 0.06, color: 0xe879f9, rx: -Math.PI * 0.28, ry: Math.PI * 0.45 },
+    { r: 3.35, tube: 0.055, color: 0xff3b5c, rx: Math.PI * 0.62, ry: -Math.PI * 0.32 },
+  ];
+  for (let i = 0; i < ringConfigs.length; i++) {
+    const cfg = ringConfigs[i];
+    const rm = new THREE.Mesh(
+      new THREE.TorusGeometry(cfg.r, cfg.tube, 8, 36),
+      new THREE.MeshBasicMaterial({
+        color: cfg.color,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    rm.rotation.set(cfg.rx, cfg.ry, 0);
+    lanceGroup.add(rm);
+    haloRings.push(rm);
+  }
+
+  // Blazing meteoric comet tail (hidden while summoning, ignites trailing behind -Z when hurled!)
+  const cometGeo = new THREE.ConeGeometry(1.85, 11.5, 16, 1, true);
+  cometGeo.rotateX(Math.PI * 0.5);
+  cometGeo.translate(0, 0, -6.2);
+  const cometTail = new THREE.Mesh(
+    cometGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  cometTail.visible = false;
+  lanceGroup.add(cometTail);
+  group.add(lanceGroup);
+
+  // Slender vertical energy tether connecting Vaelor's outstretched hands UP to the elevated orb (never obscures body!)
+  const tetherGeo = new THREE.CylinderGeometry(0.11, 0.28, 1.0, 10, 1, true);
+  tetherGeo.translate(0, 0.5, 0);
+  const tetherMesh = new THREE.Mesh(
+    tetherGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.48,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  tetherMesh.visible = false;
+  group.add(tetherMesh);
+
+  // 2. Full-Ring Cataclysm Blast Dome + Dual Arena-Wide Shockwave Rings (hidden until impact!)
+  const blastGroup = new THREE.Group();
+  blastGroup.visible = false;
+
+  const blastDome = new THREE.Mesh(
+    new THREE.SphereGeometry(1.0, 24, 18),
+    new THREE.MeshBasicMaterial({
+      color: 0xe879f9,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+
+  const blastRingA = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.14, 10, 44),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  blastRingA.rotation.x = Math.PI * 0.5;
+  blastRingA.position.y = 0.55;
+
+  const blastRingB = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.22, 10, 44),
+    new THREE.MeshBasicMaterial({
+      color: 0xff2a4a,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  blastRingB.rotation.x = Math.PI * 0.5;
+  blastRingB.position.y = 1.25;
+
+  blastGroup.add(blastDome, blastRingA, blastRingB);
+  group.add(blastGroup);
+
+  const light = acquirePooledLight(0xfde047, 7.0, 32, 1.4);
+  if (light) {
+    light.position.set(x, y, z);
+    group.userData.pooledLight = light;
+  }
+
+  return {
+    group,
+    lanceGroup,
+    coreMat,
+    plasmaMat,
+    haloRings,
+    cometTail,
+    tetherMesh,
+    blastGroup,
+    blastDome,
+    blastRingA,
+    blastRingB,
+    light,
+    blastAge: 0,
+    detonated: false,
+  };
+}
+
+export function updateVaelorGiantBeamVfx(
+  gb: VaelorGiantBeamVfx,
+  dt: number,
+  elapsed: number,
+  chargeScale: number,
+  isThrown = false,
+  tetherStartY = 0,
+) {
+  if (!gb.detonated) {
+    gb.plasmaMat.uniforms.uTime.value = elapsed;
+    gb.plasmaMat.uniforms.uIntensity.value = Math.min(1.2, 0.72 + chargeScale * 0.42);
+    const pulse = 1.0 + Math.sin(elapsed * 20.0) * 0.045;
+    gb.lanceGroup.scale.setScalar(chargeScale * pulse);
+
+    // Spin the 3 astrolabe rings around distinct tilted axes for hypnotic celestial depth
+    gb.haloRings[0].rotation.z += dt * 4.8;
+    gb.haloRings[0].rotation.x += dt * 1.1;
+    gb.haloRings[1].rotation.z -= dt * 6.2;
+    gb.haloRings[1].rotation.y += dt * 1.8;
+    gb.haloRings[2].rotation.z += dt * 5.4;
+    gb.haloRings[2].rotation.x -= dt * 1.4;
+
+    gb.cometTail.visible = isThrown;
+    if (isThrown) {
+      gb.cometTail.rotation.z += dt * 14.0;
+      (gb.cometTail.material as THREE.MeshBasicMaterial).opacity = 0.58 + Math.sin(elapsed * 32.0) * 0.14;
+    }
+
+    // Slender energy stream rising from Vaelor's outstretched hands up to the elevated orb while summoning
+    const orbBottomY = gb.lanceGroup.position.y - 1.65 * chargeScale;
+    const tetherHeight = orbBottomY - tetherStartY;
+    if (!isThrown && tetherStartY > 0 && tetherHeight > 0.35) {
+      gb.tetherMesh.visible = true;
+      gb.tetherMesh.position.set(gb.lanceGroup.position.x, tetherStartY, gb.lanceGroup.position.z);
+      const w = 0.55 + chargeScale * 0.45 + Math.sin(elapsed * 28.0) * 0.12;
+      gb.tetherMesh.scale.set(w, tetherHeight, w);
+      gb.tetherMesh.rotation.y += dt * 6.0;
+      (gb.tetherMesh.material as THREE.MeshBasicMaterial).opacity = 0.32 + chargeScale * 0.24;
+    } else {
+      gb.tetherMesh.visible = false;
+    }
+
+    if (gb.light) {
+      gb.light.position.copy(gb.lanceGroup.position);
+      gb.light.intensity = 4.8 + chargeScale * 5.2;
+    }
+    return;
+  }
+
+  gb.tetherMesh.visible = false;
+  gb.cometTail.visible = false;
+  gb.blastAge += dt;
+  const t = Math.min(1, gb.blastAge / 1.55);
+  const expand = 1.0 - Math.pow(1.0 - t, 3.0);
+  const fade = Math.max(0, 1.0 - Math.max(0, (t - 0.35) / 0.65));
+
+  const domeRadius = 2.0 + expand * 26.5;
+  gb.blastDome.scale.set(domeRadius, domeRadius * 0.72, domeRadius);
+  (gb.blastDome.material as THREE.MeshBasicMaterial).opacity = fade * 0.58;
+
+  const ringARad = 2.5 + expand * 27.5;
+  gb.blastRingA.scale.set(ringARad, ringARad, 1.0 + expand * 2.4);
+  (gb.blastRingA.material as THREE.MeshBasicMaterial).opacity = fade * 0.94;
+
+  const ringBRad = 1.5 + expand * 24.0;
+  gb.blastRingB.scale.set(ringBRad, ringBRad, 1.0 + expand * 3.0);
+  (gb.blastRingB.material as THREE.MeshBasicMaterial).opacity = fade * 0.85;
+
+  if (gb.light) {
+    gb.light.position.copy(gb.blastGroup.position);
+    gb.light.position.y += 3.5;
+    gb.light.intensity = fade * 12.0;
+  }
+}
+
+// =========================================================================
+// 8C. VAELOR — RED ELECTRIC SHOCK OVERLOAD ARCS (STUN STATE)
+// =========================================================================
+export interface VaelorRedShockVfx {
+  group: THREE.Group;
+  outerArcs: THREE.LineSegments;
+  coreArcs: THREE.LineSegments;
+  overloadRingA: THREE.Mesh;
+  overloadRingB: THREE.Mesh;
+  light: THREE.PointLight | null;
+  arcRebuildTimer: number;
+  sparkTimer: number;
+  sfxTimer: number;
+}
+
+const SHOCK_BOLT_COUNT = 8;
+const SHOCK_BOLT_SEGS = 7;
+
+function writeRandomRedShockArcs(outerPos: Float32Array, corePos: Float32Array) {
+  let ptr = 0;
+  for (let b = 0; b < SHOCK_BOLT_COUNT; b++) {
+    const a0 = Math.random() * Math.PI * 2;
+    const y0 = -0.75 + Math.random() * 2.4;
+    const r0 = 0.52 + Math.random() * 0.55;
+
+    const a1 = a0 + (Math.random() - 0.5) * 2.4;
+    const y1 = -0.6 + Math.random() * 2.65;
+    const r1 = 0.6 + Math.random() * 0.72;
+
+    let prevX = Math.cos(a0) * r0;
+    let prevY = y0;
+    let prevZ = Math.sin(a0) * r0;
+
+    for (let s = 1; s <= SHOCK_BOLT_SEGS; s++) {
+      const t = s / SHOCK_BOLT_SEGS;
+      const a = a0 + (a1 - a0) * t;
+      const r = r0 + (r1 - r0) * t + (s < SHOCK_BOLT_SEGS ? (Math.random() - 0.5) * 0.42 : 0);
+      const nx = Math.cos(a) * r + (s < SHOCK_BOLT_SEGS ? (Math.random() - 0.5) * 0.24 : 0);
+      const ny = y0 + (y1 - y0) * t + (s < SHOCK_BOLT_SEGS ? (Math.random() - 0.5) * 0.28 : 0);
+      const nz = Math.sin(a) * r + (s < SHOCK_BOLT_SEGS ? (Math.random() - 0.5) * 0.24 : 0);
+
+      outerPos[ptr] = prevX;
+      outerPos[ptr + 1] = prevY;
+      outerPos[ptr + 2] = prevZ;
+      outerPos[ptr + 3] = nx;
+      outerPos[ptr + 4] = ny;
+      outerPos[ptr + 5] = nz;
+
+      // Slightly tighter secondary jagged filament for blazing red-white core brilliance
+      corePos[ptr] = prevX * 0.96;
+      corePos[ptr + 1] = prevY + 0.02;
+      corePos[ptr + 2] = prevZ * 0.96;
+      corePos[ptr + 3] = nx * 0.96;
+      corePos[ptr + 4] = ny - 0.02;
+      corePos[ptr + 5] = nz * 0.96;
+
+      ptr += 6;
+      prevX = nx;
+      prevY = ny;
+      prevZ = nz;
+    }
+  }
+}
+
+export function createVaelorRedShockVfx(x: number, y: number, z: number): VaelorRedShockVfx {
+  const group = new THREE.Group();
+  group.position.set(x, y, z);
+
+  const vertCount = SHOCK_BOLT_COUNT * SHOCK_BOLT_SEGS * 2;
+  const outerPos = new Float32Array(vertCount * 3);
+  const corePos = new Float32Array(vertCount * 3);
+  writeRandomRedShockArcs(outerPos, corePos);
+
+  const outerGeo = new THREE.BufferGeometry();
+  outerGeo.setAttribute('position', new THREE.BufferAttribute(outerPos, 3));
+  const outerArcs = new THREE.LineSegments(
+    outerGeo,
+    new THREE.LineBasicMaterial({
+      color: 0xff1e2d,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+
+  const coreGeo = new THREE.BufferGeometry();
+  coreGeo.setAttribute('position', new THREE.BufferAttribute(corePos, 3));
+  const coreArcs = new THREE.LineSegments(
+    coreGeo,
+    new THREE.LineBasicMaterial({
+      color: 0xff9aa2,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+
+  const overloadRingA = new THREE.Mesh(
+    new THREE.TorusGeometry(1.38, 0.05, 6, 26),
+    new THREE.MeshBasicMaterial({
+      color: 0xff1e2d,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  overloadRingA.position.y = 0.65;
+
+  const overloadRingB = new THREE.Mesh(
+    new THREE.TorusGeometry(1.08, 0.04, 6, 22),
+    new THREE.MeshBasicMaterial({
+      color: 0xff5a67,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  overloadRingB.position.y = 0.95;
+  overloadRingB.rotation.x = Math.PI * 0.42;
+
+  group.add(outerArcs, coreArcs, overloadRingA, overloadRingB);
+
+  const light = acquirePooledLight(0xff1e2d, 5.5, 13, 1.8);
+  if (light) {
+    light.position.set(x, y + 0.8, z);
+    group.userData.pooledLight = light;
+  }
+
+  return {
+    group,
+    outerArcs,
+    coreArcs,
+    overloadRingA,
+    overloadRingB,
+    light,
+    arcRebuildTimer: 0,
+    sparkTimer: 0,
+    sfxTimer: 0.28,
+  };
+}
+
+export function updateVaelorRedShockVfx(
+  shock: VaelorRedShockVfx,
+  x: number,
+  y: number,
+  z: number,
+  dt: number,
+  elapsed: number,
+) {
+  shock.group.position.set(x, y, z);
+  shock.arcRebuildTimer -= dt;
+  if (shock.arcRebuildTimer <= 0) {
+    shock.arcRebuildTimer = 0.055;
+    const outerAttr = shock.outerArcs.geometry.attributes.position as THREE.BufferAttribute;
+    const coreAttr = shock.coreArcs.geometry.attributes.position as THREE.BufferAttribute;
+    writeRandomRedShockArcs(outerAttr.array as Float32Array, coreAttr.array as Float32Array);
+    outerAttr.needsUpdate = true;
+    coreAttr.needsUpdate = true;
+  }
+
+  shock.overloadRingA.rotation.x = Math.PI * 0.5 + Math.sin(elapsed * 18.0) * 0.35;
+  shock.overloadRingA.rotation.y += dt * 7.5;
+  shock.overloadRingB.rotation.y -= dt * 9.2;
+  shock.overloadRingB.rotation.z = Math.cos(elapsed * 15.0) * 0.48;
+
+  const flicker = 0.72 + Math.sin(elapsed * 46.0) * 0.28;
+  (shock.overloadRingA.material as THREE.MeshBasicMaterial).opacity = 0.68 * flicker;
+  (shock.overloadRingB.material as THREE.MeshBasicMaterial).opacity = 0.64 * flicker;
+
+  if (shock.light) {
+    shock.light.position.set(x, y + 0.85, z);
+    shock.light.intensity = 3.2 + flicker * 3.8;
+  }
+}
+
+// =========================================================================
 // 9. VAELOR — REALISTIC FLAMING ECLIPSE METEOR & ASTRAL RETICLE
 // =========================================================================
 export interface EclipseMeteorVfx {
@@ -1754,6 +2606,12 @@ export function prewarmBossAttackShaders(
   const tidal = createTidalRingVfx(0, 0, 0);
   const vortex = createWaterVortexVfx(0, 0, 0);
   const beam = createEclipseBeamVfx(0, 0, 0);
+  const beamShield = createVaelorBeamShieldVfx(0, 0, 0);
+  const redShock = createVaelorRedShockVfx(0, 0, 0);
+  const skyBeam = createVaelorSkyBeamVfx(0, 0, 0, 0.5);
+  skyBeam.beamGroup.visible = true;
+  const giantBeam = createVaelorGiantBeamVfx(0, 0, 0);
+  giantBeam.blastGroup.visible = true;
   const meteor = createEclipseMeteorVfx(0, 0, 0);
   const eclipsePil = createEclipsePillarVfx(0, 0, 0, 1);
   eclipsePil.pillar.visible = true;
@@ -1768,6 +2626,11 @@ export function prewarmBossAttackShaders(
     tidal.group,
     vortex.group,
     beam.group,
+    beamShield.group,
+    redShock.group,
+    skyBeam.ring,
+    skyBeam.beamGroup,
+    giantBeam.group,
     meteor.group,
     meteor.ring,
     eclipsePil.ring,
