@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS_SNAPSHOT: SettingsSnapshot = {
   settings: {
     soundEnabled: true,
     cameraSensitivity: 1.0,
+    cameraDistance: 5.6,
     autoSave: true,
   },
   lastSavedAt: 0,

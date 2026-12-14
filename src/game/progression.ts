@@ -22,6 +22,7 @@ export const BOSS_GOLD_REWARDS: Record<BossId, { base: number; firstClearBonus: 
 export interface GameSettings {
   soundEnabled: boolean;
   cameraSensitivity: number; // 0.5 .. 2.0
+  cameraDistance: number; // 3.8 .. 9.5
   autoSave: boolean;
 }
 
@@ -172,6 +173,7 @@ export function createDefaultSaveData(): AetherisSaveData {
     settings: {
       soundEnabled: true,
       cameraSensitivity: 1.0,
+      cameraDistance: 5.6,
       autoSave: true,
     },
   };
@@ -266,6 +268,7 @@ export function loadSaveData(): { data: AetherisSaveData; hasExistingSave: boole
       settings: {
         soundEnabled: parsed.settings?.soundEnabled !== undefined ? Boolean(parsed.settings.soundEnabled) : true,
         cameraSensitivity: clampFloat(parsed.settings?.cameraSensitivity, 0.5, 2.0, 1.0),
+        cameraDistance: clampFloat(parsed.settings?.cameraDistance, 3.8, 9.5, 5.6),
         autoSave: parsed.settings?.autoSave !== undefined ? Boolean(parsed.settings.autoSave) : true,
       },
     };

@@ -1023,9 +1023,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camera.fov = CONFIG.BASE_FOV;
     camera.updateProjectionMatrix();
     camState.yaw = 0;
-    camState.pitch = 0.26;
+    camState.pitch = CONFIG.CAMERA_DEFAULT_PITCH;
+    camState.combatDistBonus = 0;
     camState.currentDist = camState.distance;
-    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
 
     storyState.startTime = performance.now();
     progression.introSeen = true;
@@ -1140,7 +1141,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       showBossHUD(kurogane, 'theme-crimson');
       audio.setMusicTrack('kurogane');
       camState.yaw = Math.atan2(player.pos.x - kurogane.pos.x, player.pos.z - kurogane.pos.z);
-      camState.pitch = 0.24;
+      camState.pitch = 0.21;
     } else if (bossId === 'mizuchi') {
       mizuchi.pos.copy(mizuchi.homePos);
       mizuchi.group.position.copy(mizuchi.pos);
@@ -1153,7 +1154,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       showBossHUD(mizuchi, 'theme-aqua');
       audio.setMusicTrack('mizuchi');
       camState.yaw = Math.atan2(player.pos.x - mizuchi.pos.x, player.pos.z - mizuchi.pos.z);
-      camState.pitch = 0.26;
+      camState.pitch = 0.22;
     } else {
       vaelor.pos.copy(vaelor.homePos);
       vaelor.group.position.copy(vaelor.pos);
@@ -1166,9 +1167,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       showBossHUD(vaelor, 'theme-violet');
       audio.setMusicTrack('vaelor');
       camState.yaw = Math.atan2(player.pos.x - vaelor.pos.x, player.pos.z - vaelor.pos.z);
-      camState.pitch = 0.25;
+      camState.pitch = 0.22;
     }
-    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.combatDistBonus = CONFIG.CAMERA_BOSS_DIST_BONUS;
+    camState.currentDist = camState.distance + camState.combatDistBonus;
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y + 0.14, player.pos.z);
   };
 
   const getBossContext = (): BossContext => ({
@@ -1581,7 +1584,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     setGameplayUIVisible(true);
     camera.fov = CONFIG.BASE_FOV;
     camera.updateProjectionMatrix();
-    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
     audio.setMusicTrack('explore');
 
     if (victoryBannerTimeout !== null) window.clearTimeout(victoryBannerTimeout);
@@ -1608,9 +1611,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camera.fov = CONFIG.BASE_FOV;
     camera.updateProjectionMatrix();
     camState.yaw = 0;
-    camState.pitch = 0.26;
+    camState.pitch = CONFIG.CAMERA_DEFAULT_PITCH;
+    camState.combatDistBonus = 0;
     camState.currentDist = camState.distance;
-    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
     audio.setMusicTrack('explore');
     persistProgress(true);
     showSealToast('✦ Aetheris Restored — Guardians return in 5:00 ✦', 4400);
@@ -1720,11 +1724,17 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   // =========================================================================
   // 4. CAMERA & INPUT CONTROLS
   // =========================================================================
+  const initialCamDist = clamp(
+    progression.settings.cameraDistance ?? CONFIG.CAMERA_DEFAULT_DIST,
+    CONFIG.CAMERA_MIN_DIST,
+    CONFIG.CAMERA_MAX_DIST,
+  );
   const camState = {
     yaw: 0,
-    pitch: 0.26,
-    distance: 9.0,
-    currentDist: 9.0,
+    pitch: CONFIG.CAMERA_DEFAULT_PITCH as number,
+    distance: initialCamDist,
+    currentDist: initialCamDist,
+    combatDistBonus: 0,
     target: new THREE.Vector3(),
   };
 
@@ -1734,8 +1744,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     joyActive: false,
     joyTouchId: null as number | null,
     camTouchId: null as number | null,
+    pinchTouchId: null as number | null,
     camLastX: 0,
     camLastY: 0,
+    pinchLastX: 0,
+    pinchLastY: 0,
+    pinchPrevDist: 0,
     keys: {} as Record<string, boolean>,
     jumpQueued: false,
     dashQueued: false,
@@ -1931,10 +1945,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       unlockAudio();
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
-        if (input.camTouchId === null && t.identifier !== input.joyTouchId) {
+        if (t.identifier === input.joyTouchId) continue;
+        if (input.camTouchId === null) {
           input.camTouchId = t.identifier;
           input.camLastX = t.clientX;
           input.camLastY = t.clientY;
+        } else if (input.pinchTouchId === null && t.identifier !== input.camTouchId) {
+          input.pinchTouchId = t.identifier;
+          input.pinchLastX = t.clientX;
+          input.pinchLastY = t.clientY;
+          input.pinchPrevDist = Math.hypot(
+            input.camLastX - input.pinchLastX,
+            input.camLastY - input.pinchLastY,
+          );
         }
       }
     },
@@ -1946,6 +1969,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     'touchmove',
     (ev) => {
       const e = ev as TouchEvent;
+      let pinchUpdated = false;
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === input.joyTouchId) {
@@ -1953,14 +1977,41 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           updateJoystick(t.clientX, t.clientY);
         } else if (t.identifier === input.camTouchId) {
           e.preventDefault();
-          const dx = t.clientX - input.camLastX;
-          const dy = t.clientY - input.camLastY;
-          input.camLastX = t.clientX;
-          input.camLastY = t.clientY;
-          const sens = progression.settings.cameraSensitivity;
-          camState.yaw -= dx * 0.0068 * sens;
-          camState.pitch = clamp(camState.pitch + dy * 0.0058 * sens, -0.55, 1.25);
+          if (input.pinchTouchId !== null) {
+            input.camLastX = t.clientX;
+            input.camLastY = t.clientY;
+            pinchUpdated = true;
+          } else {
+            const dx = t.clientX - input.camLastX;
+            const dy = t.clientY - input.camLastY;
+            input.camLastX = t.clientX;
+            input.camLastY = t.clientY;
+            const sens = progression.settings.cameraSensitivity;
+            camState.yaw -= dx * 0.0068 * sens;
+            camState.pitch = clamp(camState.pitch + dy * 0.0058 * sens, -0.55, 1.25);
+          }
+        } else if (t.identifier === input.pinchTouchId) {
+          e.preventDefault();
+          input.pinchLastX = t.clientX;
+          input.pinchLastY = t.clientY;
+          pinchUpdated = true;
         }
+      }
+      if (pinchUpdated && input.camTouchId !== null && input.pinchTouchId !== null) {
+        const newDist = Math.hypot(
+          input.camLastX - input.pinchLastX,
+          input.camLastY - input.pinchLastY,
+        );
+        if (input.pinchPrevDist > 0) {
+          const delta = input.pinchPrevDist - newDist;
+          camState.distance = clamp(
+            camState.distance + delta * 0.014,
+            CONFIG.CAMERA_MIN_DIST,
+            CONFIG.CAMERA_MAX_DIST,
+          );
+          progression.settings.cameraDistance = Number(camState.distance.toFixed(1));
+        }
+        input.pinchPrevDist = newDist;
       }
     },
     { passive: false },
@@ -1971,7 +2022,20 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
       if (t.identifier === input.joyTouchId) resetJoystick();
-      if (t.identifier === input.camTouchId) input.camTouchId = null;
+      if (t.identifier === input.camTouchId) {
+        if (input.pinchTouchId !== null) {
+          input.camTouchId = input.pinchTouchId;
+          input.camLastX = input.pinchLastX;
+          input.camLastY = input.pinchLastY;
+          input.pinchTouchId = null;
+          input.pinchPrevDist = 0;
+        } else {
+          input.camTouchId = null;
+        }
+      } else if (t.identifier === input.pinchTouchId) {
+        input.pinchTouchId = null;
+        input.pinchPrevDist = 0;
+      }
     }
   };
   listen(window, 'touchend', endTouch);
@@ -2079,7 +2143,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     (ev) => {
       if (menuPaused) return;
       const e = ev as WheelEvent;
-      camState.distance = clamp(camState.distance + e.deltaY * 0.006, 4.5, 16.0);
+      camState.distance = clamp(
+        camState.distance + e.deltaY * 0.0045,
+        CONFIG.CAMERA_MIN_DIST,
+        CONFIG.CAMERA_MAX_DIST,
+      );
+      progression.settings.cameraDistance = Number(camState.distance.toFixed(1));
     },
     { passive: true },
   );
@@ -2450,15 +2519,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
       const endAngle = 0.56;
       _cutCamA.set(Math.sin(endAngle) * 6.6, plazaY + 1.95, 6.5 + Math.cos(endAngle) * 6.6);
-      const pitch = 0.26;
-      _lookTarget.set(0, plazaY + 1.55, 6.5);
+      const pitch = CONFIG.CAMERA_DEFAULT_PITCH;
+      _lookTarget.set(0, plazaY + CONFIG.CAMERA_LOOK_Y, 6.5);
       _cutCamB.set(
         _lookTarget.x,
         _lookTarget.y + Math.sin(pitch) * camState.distance,
         _lookTarget.z + Math.cos(pitch) * camState.distance,
       );
       camera.position.lerpVectors(_cutCamA, _cutCamB, p);
-      _cutLook.set(0, plazaY + 1.52, 6.5).lerp(_lookTarget, p);
+      _cutLook.set(0, plazaY + 1.4, 6.5).lerp(_lookTarget, p);
 
       rig.bodyGroup.rotation.y = lerp(0.18, 0.0, p);
       rig.rightArm.rotation.set(lerp(0.16, 0.14, p), 0, lerp(-0.16, -0.08, p));
@@ -2523,12 +2592,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     // Base combat camera destination behind hero facing boss
     const computeCombatCam = (bossPos: THREE.Vector3, outPos: THREE.Vector3, outLook: THREE.Vector3) => {
       const cYaw = Math.atan2(player.pos.x - bossPos.x, player.pos.z - bossPos.z);
-      const pitch = 0.25;
-      outLook.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+      const pitch = 0.22;
+      const combatDist = camState.distance + CONFIG.CAMERA_BOSS_DIST_BONUS;
+      outLook.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y + 0.14, player.pos.z);
       outPos.set(
-        outLook.x + Math.cos(pitch) * Math.sin(cYaw) * camState.distance,
-        outLook.y + Math.sin(pitch) * camState.distance,
-        outLook.z + Math.cos(pitch) * Math.cos(cYaw) * camState.distance,
+        outLook.x + Math.cos(pitch) * Math.sin(cYaw) * combatDist,
+        outLook.y + Math.sin(pitch) * combatDist,
+        outLook.z + Math.cos(pitch) * Math.cos(cYaw) * combatDist,
       );
     };
 
@@ -2798,7 +2868,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
 
     const computeReturnCam = (outPos: THREE.Vector3, outLook: THREE.Vector3) => {
-      outLook.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+      outLook.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
       const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
       const dirY = Math.sin(camState.pitch);
       const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
@@ -3423,7 +3493,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
     camera.fov = CONFIG.BASE_FOV;
     camera.updateProjectionMatrix();
-    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
 
     showSealToast('✦ The Eclipse Seal has broken — Face Vaelor at Eclipse Peak ✦', 4400);
   }
@@ -3656,7 +3726,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         ECLIPSE_ARENA.z + Math.cos(endOrbit) * 22.5,
       );
 
-      _lookTarget.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+      _lookTarget.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
       const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
       const dirY = Math.sin(camState.pitch);
       const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
@@ -4055,32 +4125,41 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   }
 
   function updateCamera(dt: number) {
-    const targetFov = player.dashTimer > 0 ? CONFIG.DASH_FOV : CONFIG.BASE_FOV;
+    const aspect = camera.aspect || 1;
+    const portraitFovBoost = aspect < 1.2 ? clamp((1.2 - aspect) * 18, 0, 13) : 0;
+    const targetFov =
+      (player.dashTimer > 0 ? CONFIG.DASH_FOV : CONFIG.BASE_FOV) + portraitFovBoost;
     if (Math.abs(camera.fov - targetFov) > 0.05) {
-      camera.fov = lerp(camera.fov, targetFov, Math.min(1, dt * 12));
+      camera.fov = lerp(camera.fov, targetFov, 1 - Math.exp(-12 * dt));
       camera.updateProjectionMatrix();
     }
 
-    _lookTarget.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
-    camState.target.lerp(_lookTarget, Math.min(1, dt * 14));
+    const inBossCombat = getActiveBoss() !== null;
+    const targetBonus = inBossCombat ? CONFIG.CAMERA_BOSS_DIST_BONUS : 0;
+    camState.combatDistBonus = lerp(camState.combatDistBonus, targetBonus, 1 - Math.exp(-3.8 * dt));
+
+    const lookY = CONFIG.CAMERA_LOOK_Y + (camState.combatDistBonus / CONFIG.CAMERA_BOSS_DIST_BONUS) * 0.14;
+    _lookTarget.set(player.pos.x, player.pos.y + lookY, player.pos.z);
+    camState.target.lerp(_lookTarget, 1 - Math.exp(-14 * dt));
 
     const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
     const dirY = Math.sin(camState.pitch);
     const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
 
-    let allowedDist = camState.distance;
+    const desiredDist = camState.distance + camState.combatDistBonus;
+    let allowedDist = desiredDist;
     for (let s = 1; s <= 6; s++) {
-      const testDist = (camState.distance * s) / 6;
+      const testDist = (desiredDist * s) / 6;
       const tx = camState.target.x + dirX * testDist;
       const ty = camState.target.y + dirY * testDist;
       const tz = camState.target.z + dirZ * testDist;
       if (ty < getTerrainHeight(tx, tz) + 0.55) {
-        allowedDist = Math.max(2.2, (camState.distance * (s - 0.5)) / 6);
+        allowedDist = Math.max(2.2, (desiredDist * (s - 0.5)) / 6);
         break;
       }
     }
 
-    camState.currentDist = lerp(camState.currentDist, allowedDist, Math.min(1, dt * 12));
+    camState.currentDist = lerp(camState.currentDist, allowedDist, 1 - Math.exp(-12 * dt));
 
     let camX = camState.target.x + dirX * camState.currentDist;
     let camY = camState.target.y + dirY * camState.currentDist;
@@ -4440,7 +4519,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   updateGoldHUD();
   if (progression.introSeen) {
     setGameplayUIVisible(true);
-    camState.target.set(player.pos.x, player.pos.y + 1.55, player.pos.z);
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
   } else {
     startOpeningIntro();
   }
@@ -4657,6 +4736,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       input.attackQueued = false;
       input.skillQueued = false;
       input.camTouchId = null;
+      input.pinchTouchId = null;
+      input.pinchPrevDist = 0;
       mouseDragging = false;
       resetJoystick();
     } else {
@@ -4780,6 +4861,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
     if (patch.cameraSensitivity !== undefined && Number.isFinite(patch.cameraSensitivity)) {
       progression.settings.cameraSensitivity = clamp(patch.cameraSensitivity, 0.5, 2.0);
+    }
+    if (patch.cameraDistance !== undefined && Number.isFinite(patch.cameraDistance)) {
+      const nextDist = clamp(patch.cameraDistance, CONFIG.CAMERA_MIN_DIST, CONFIG.CAMERA_MAX_DIST);
+      progression.settings.cameraDistance = Number(nextDist.toFixed(1));
+      camState.distance = nextDist;
     }
     if (patch.autoSave !== undefined) {
       progression.settings.autoSave = Boolean(patch.autoSave);

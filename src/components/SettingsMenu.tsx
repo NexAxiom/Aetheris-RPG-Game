@@ -241,6 +241,25 @@ export function SettingsMenu({
                   aria-label="Camera Sensitivity"
                 />
               </div>
+
+              <div className="settings-slider-block">
+                <div className="settings-slider-top">
+                  <span className="settings-row-title">Camera Distance</span>
+                  <span className="settings-slider-val tabular-nums">
+                    {snapshot.settings.cameraDistance.toFixed(1)}m
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={3.8}
+                  max={9.5}
+                  step={0.2}
+                  value={snapshot.settings.cameraDistance}
+                  onChange={(e) => onUpdateSettings({ cameraDistance: Number(e.target.value) })}
+                  className="settings-range"
+                  aria-label="Camera Distance"
+                />
+              </div>
             </div>
 
             <div className="settings-divider" />
