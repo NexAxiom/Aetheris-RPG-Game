@@ -21,6 +21,8 @@ export interface PlayerAnimInput {
   comboWindow: number;
   attackKind: AttackKind;
   inCombat: boolean;
+  dead?: boolean;
+  deathTime?: number;
 }
 
 interface PoseTarget {
@@ -166,9 +168,123 @@ export function createPlayerAnimator() {
     let scarfBoost = speedNorm;
 
     // =========================================================================
-    // 1. BASE LOCOMOTION & AIRBORNE & DASH POSES
+    // 0. WEIGHTED 3-PHASE PLAYER DEATH COLLAPSE (Stagger -> Kneel -> Fall)
     // =========================================================================
-    if (dashTimer > 0) {
+    if (p.dead) {
+      const dtDeath = Math.max(0, p.deathTime ?? 0);
+      scarfBoost = 0.0;
+
+      if (dtDeath < 0.36) {
+        // Phase 1: Fatal blow recoil & chest stagger
+        const k = easeOutCubic(dtDeath / 0.36);
+        blendRate = 22.0;
+
+        target.bodyY = lerp(0, -0.08, k);
+        target.pelvisX = lerp(0, -0.10, k);
+        target.pelvisY = lerp(0, -0.16, k);
+        target.pelvisZ = lerp(0, 0.06, k);
+
+        target.torsoX = lerp(0, -0.34, k);
+        target.torsoY = lerp(0, -0.22, k);
+        target.torsoZ = lerp(0, 0.10, k);
+
+        target.headX = lerp(0, -0.44, k);
+        target.headY = lerp(0, 0.14, k);
+        target.headZ = lerp(0, 0.12, k);
+
+        target.lLegX = lerp(0, -0.24, k);
+        target.lLegZ = -0.08 * k;
+        target.lShinX = lerp(0.12, 0.42, k);
+        target.rLegX = lerp(0, 0.22, k);
+        target.rLegZ = 0.08 * k;
+        target.rShinX = lerp(0.12, 0.36, k);
+
+        // Left arm recoils inward toward chest; right arm & katana stagger wide
+        target.lArmX = lerp(0, -0.92, k);
+        target.lArmZ = lerp(-0.1, 0.36, k);
+        target.lForeX = lerp(-0.24, -1.28, k);
+
+        target.rArmX = lerp(0.14, 0.36, k);
+        target.rArmZ = lerp(0.12, 0.56, k);
+        target.rForeX = lerp(-0.26, -0.48, k);
+        target.swordX = lerp(DEFAULT_SWORD_X, 1.84, k);
+        target.swordZ = lerp(0, 0.26, k);
+      } else if (dtDeath < 0.98) {
+        // Phase 2: Strength drains -> heavy drop onto both knees
+        const k = easeInOutQuad((dtDeath - 0.36) / 0.62);
+        blendRate = 12.5;
+
+        target.bodyY = lerp(-0.08, -0.44, k);
+        target.pelvisX = lerp(-0.10, 0.14, k);
+        target.pelvisY = lerp(-0.16, -0.08, k);
+        target.pelvisZ = lerp(0.06, -0.06, k);
+
+        target.torsoX = lerp(-0.34, 0.44, k);
+        target.torsoY = lerp(-0.22, -0.14, k);
+        target.torsoZ = lerp(0.10, -0.08, k);
+
+        target.headX = lerp(-0.44, 0.56, k);
+        target.headY = lerp(0.14, -0.06, k);
+        target.headZ = lerp(0.12, -0.10, k);
+
+        target.lLegX = lerp(-0.24, -0.94, k);
+        target.lLegZ = -0.10;
+        target.lShinX = lerp(0.42, 1.44, k);
+        target.rLegX = lerp(0.22, 0.34, k);
+        target.rLegZ = 0.10;
+        target.rShinX = lerp(0.36, 1.32, k);
+
+        // Left arm hangs limp; right hand briefly braces sword tip downward
+        target.lArmX = lerp(-0.92, 0.24, k);
+        target.lArmZ = lerp(0.36, -0.18, k);
+        target.lForeX = lerp(-1.28, -0.44, k);
+
+        target.rArmX = lerp(0.36, -0.32, k);
+        target.rArmZ = lerp(0.56, 0.24, k);
+        target.rForeX = lerp(-0.48, -0.34, k);
+        target.swordX = lerp(1.84, 2.02, k);
+        target.swordZ = lerp(0.26, 0.14, k);
+      } else {
+        // Phase 3: Final collapse onto the ground & stillness
+        const k = easeOutCubic((dtDeath - 0.98) / 0.62);
+        const impactSettle =
+          dtDeath > 1.35 && dtDeath < 1.72
+            ? Math.sin(((dtDeath - 1.35) / 0.37) * Math.PI) * 0.032
+            : 0;
+        blendRate = 9.5;
+
+        // Pelvis pivot sits at y=0.80 -> bodyY=-0.58 rests Kael cleanly on the earth at y~0.22
+        target.bodyY = lerp(-0.44, -0.58, k) + impactSettle;
+        target.pelvisX = lerp(0.14, 0.32, k);
+        target.pelvisY = lerp(-0.08, -0.24, k);
+        target.pelvisZ = lerp(-0.06, -1.34, k);
+
+        target.torsoX = lerp(0.44, 0.18, k);
+        target.torsoY = lerp(-0.14, -0.06, k);
+        target.torsoZ = lerp(-0.08, -0.14, k);
+
+        target.headX = lerp(0.56, 0.24, k);
+        target.headY = lerp(-0.06, 0.18, k);
+        target.headZ = lerp(-0.10, -0.18, k);
+
+        target.lLegX = lerp(-0.94, -0.34, k);
+        target.lLegZ = -0.08;
+        target.lShinX = lerp(1.44, 0.62, k);
+        target.rLegX = lerp(0.34, 0.24, k);
+        target.rLegZ = 0.14;
+        target.rShinX = lerp(1.32, 0.42, k);
+
+        target.lArmX = lerp(0.24, -0.54, k);
+        target.lArmZ = lerp(-0.18, -0.38, k);
+        target.lForeX = lerp(-0.44, -0.42, k);
+
+        target.rArmX = lerp(-0.32, -0.36, k);
+        target.rArmZ = lerp(0.24, 0.46, k);
+        target.rForeX = lerp(-0.34, -0.58, k);
+        target.swordX = lerp(2.02, 1.62, k);
+        target.swordZ = lerp(0.14, 0.32, k);
+      }
+    } else if (dashTimer > 0) {
       // Sleek low-profile Shadow Step dash lunge
       blendRate = 26.0;
       scarfBoost = 1.45;
@@ -324,7 +440,7 @@ export function createPlayerAnimator() {
     // =========================================================================
     // 2. WEIGHTED LANDING IMPACT CROUCH OVERLAY
     // =========================================================================
-    if (onGround && p.landTimer > 0 && attackTimer <= 0 && dashTimer <= 0) {
+    if (!p.dead && onGround && p.landTimer > 0 && attackTimer <= 0 && dashTimer <= 0) {
       const landProg = clamp(1 - p.landTimer / 0.22, 0, 1);
       // Fast compression down, smooth elastic spring up
       const squash = Math.sin(Math.pow(landProg, 0.65) * Math.PI) * p.landStrength;
@@ -342,7 +458,7 @@ export function createPlayerAnimator() {
     // 3. AAA 3-PHASE KATANA COMBAT & E-SKILL ANIMATIONS
     //    (Anticipation Windup -> Explosive Snap Whip -> Grounded Follow-Through)
     // =========================================================================
-    if (attackTimer > 0) {
+    if (!p.dead && attackTimer > 0) {
       const total = Math.max(0.01, p.attackDuration);
       const prog = clamp(1 - attackTimer / total, 0, 1);
       blendRate = 34.0;
@@ -723,6 +839,23 @@ export function createPlayerAnimator() {
     // =========================================================================
     // 5. SECONDARY MOTION: DYNAMIC FLOWING COAT TAILS & CRIMSON SCARF
     // =========================================================================
+    if (p.dead) {
+      // Gentle settling breeze as Kael rests on the ground
+      const softBreeze = Math.sin(elapsed * 2.1) * 0.025;
+      if (rig.coatTails.length >= 3) {
+        rig.coatTails[0].rotation.x = damp(rig.coatTails[0].rotation.x, 0.06 + softBreeze, 6, dt);
+        rig.coatTails[1].rotation.z = damp(rig.coatTails[1].rotation.z, -0.05, 6, dt);
+        rig.coatTails[2].rotation.z = damp(rig.coatTails[2].rotation.z, 0.05, 6, dt);
+      }
+      for (let i = 0; i < rig.scarfSegments.length; i++) {
+        const seg = rig.scarfSegments[i];
+        const drift = Math.sin(elapsed * 1.9 - i * 0.7) * 0.04;
+        seg.rotation.x = damp(seg.rotation.x, (i === 0 ? -0.18 : -0.05) + drift, 6, dt);
+        seg.rotation.y = damp(seg.rotation.y, 0.08 * (i + 1) + drift * 0.5, 6, dt);
+      }
+      return;
+    }
+
     if (rig.coatTails.length >= 3) {
       const airLift = !onGround ? clamp(-velY * 0.045, -0.1, 0.55) : 0;
       const slashKick = attackTimer > 0 ? 0.24 : 0;
@@ -759,5 +892,22 @@ export function createPlayerAnimator() {
     }
   }
 
-  return { update };
+  function resetPose(rig: PlayerRig) {
+    rig.bodyGroup.position.y = 0;
+    rig.bodyGroup.rotation.set(0, 0, 0);
+    rig.pelvisGroup.rotation.set(0, 0, 0);
+    rig.torsoGroup.rotation.set(0, 0, 0);
+    rig.headGroup.rotation.set(0, 0, 0);
+    rig.leftArm.rotation.set(0, 0, -0.09);
+    rig.leftForearm.rotation.set(-0.22, 0, 0);
+    rig.rightArm.rotation.set(0.12, 0, 0.09);
+    rig.rightForearm.rotation.set(-0.24, 0, 0);
+    rig.leftLeg.rotation.set(0, 0, 0);
+    rig.leftShin.rotation.set(0, 0, 0);
+    rig.rightLeg.rotation.set(0, 0, 0);
+    rig.rightShin.rotation.set(0, 0, 0);
+    rig.swordGroup.rotation.set(DEFAULT_SWORD_X, 0, 0);
+  }
+
+  return { update, resetPose };
 }

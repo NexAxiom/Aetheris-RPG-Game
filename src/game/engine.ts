@@ -324,6 +324,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     hp: 100,
     maxHp: 100,
     dead: false,
+    deathTimer: 0,
+    deathOverlayShown: false,
+    deathButtonReady: false,
+    deathWispTimer: 0,
+    slainBy: '',
     iFrameTimer: 0,
     stamina: 100,
     maxStamina: 100,
@@ -814,10 +819,29 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     updatePlayerHPUI();
 
     if (player.hp <= 0) {
+      const killer = getActiveBoss();
+      player.slainBy = killer ? killer.title : '';
       player.dead = true;
+      player.deathTimer = 0;
+      player.deathOverlayShown = false;
+      player.deathButtonReady = false;
+      player.deathWispTimer = 0;
+      player.attackTimer = 0;
+      player.dashTimer = 0;
+      input.jumpQueued = false;
+      input.dashQueued = false;
+      input.dashHeld = false;
+      input.attackQueued = false;
+      input.skillQueued = false;
+      resetJoystick();
       closeNpcDialogue();
+      setGameplayUIVisible(false);
+      vfx.hitStopTimer = 0.11;
+      vfx.triggerShake(0.46);
+      audio.playPlayerDeath();
+      vfx.spawnBurst(player.pos, 0xf43f5e, 14, 2.0);
+      vfx.spawnBurst(player.pos, 0x7dd3fc, 16, 2.5);
       audio.setMusicTrack('explore');
-      document.getElementById('defeat-overlay')?.classList.add('visible');
     }
   };
 
@@ -1758,20 +1782,46 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     skillQueued: false,
   };
 
-  const respawnPlayer = () => {
+  const _treeHitPos = new THREE.Vector3();
+
+  const respawnPlayer = (withRespawnEffect = true) => {
     player.dead = false;
+    player.deathTimer = 0;
+    player.deathOverlayShown = false;
+    player.deathButtonReady = false;
+    player.deathWispTimer = 0;
+    player.slainBy = '';
+    player.attackTimer = 0;
+    player.dashTimer = 0;
     player.hp = player.maxHp;
     player.stamina = player.maxStamina;
+    player.iFrameTimer = withRespawnEffect ? 1.6 : 0;
     player.pos.set(0, getWalkableHeight(0, 6.5), 6.5);
     player.vel.set(0, 0, 0);
     player.yaw = Math.PI;
+    playerAnimator.resetPose(player.rig);
+    player.rig.group.position.copy(player.pos);
+    player.rig.group.rotation.y = player.yaw;
+    player.rig.contactShadow.scale.setScalar(1);
     camState.yaw = 0;
-    document.getElementById('defeat-overlay')?.classList.remove('visible');
+    camState.pitch = CONFIG.CAMERA_DEFAULT_PITCH;
+    camState.combatDistBonus = 0;
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
+    document.body.classList.remove('player-defeat-blur');
+    document.getElementById('defeat-overlay')?.classList.remove('visible', 'ready');
+    if (withRespawnEffect) {
+      setGameplayUIVisible(true);
+    }
     updatePlayerHPUI();
     const ctx = getBossContext();
     if (kurogane.engaged) resetKurogane(kurogane, ctx);
     if (mizuchi.engaged) resetMizuchi(mizuchi, ctx);
     if (vaelor.engaged) resetVaelor(vaelor, ctx);
+    if (withRespawnEffect) {
+      unlockAudio();
+      audio.playRespawnReveal();
+      vfx.spawnRespawnGlow(player.pos);
+    }
     persistProgress(true);
   };
 
@@ -1821,7 +1871,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     rematchMizuchi();
     rematchVaelor();
 
-    respawnPlayer();
+    respawnPlayer(false);
     audio.setMusicTrack('explore');
     startOpeningIntro();
   };
@@ -2191,6 +2241,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         return;
       }
     }
+    if (player.dead) {
+      if (player.deathButtonReady && (e.code === 'Space' || e.code === 'Enter')) {
+        e.preventDefault();
+        respawnPlayer(true);
+      }
+      return;
+    }
     input.keys[e.code] = true;
     if (e.code === 'KeyF') {
       triggerVillageInteract();
@@ -2232,7 +2289,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   }
 
   const respawnBtn = document.getElementById('respawn-btn');
-  if (respawnBtn) listen(respawnBtn, 'click', respawnPlayer);
+  if (respawnBtn) {
+    listen(respawnBtn, 'click', (e) => {
+      e.stopPropagation();
+      if (!player.dead || !player.deathButtonReady) return;
+      respawnPlayer(true);
+    });
+  }
   const skipCutsceneBtn = document.getElementById('cutscene-skip-btn');
   if (skipCutsceneBtn) {
     listen(skipCutsceneBtn, 'click', (e) => {
@@ -3754,7 +3817,95 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   }
 
   function updatePlayer(dt: number, elapsed: number) {
-    if (player.dead) return;
+    if (player.dead) {
+      player.deathTimer += dt;
+
+      // Settle smoothly onto the ground if defeated mid-air or mid-stride
+      const groundY = getWalkableHeight(player.pos.x, player.pos.z);
+      const dampXZ = Math.exp(-7.5 * dt);
+      player.vel.x *= dampXZ;
+      player.vel.z *= dampXZ;
+      player.pos.x += player.vel.x * dt;
+      player.pos.z += player.vel.z * dt;
+      if (player.pos.y > groundY + 0.01 || player.vel.y > 0) {
+        player.vel.y -= CONFIG.GRAVITY * dt;
+        player.pos.y += player.vel.y * dt;
+        if (player.pos.y <= groundY) {
+          player.pos.y = groundY;
+          player.vel.y = 0;
+          player.onGround = true;
+        }
+      } else {
+        player.pos.y = groundY;
+        player.vel.y = 0;
+        player.onGround = true;
+      }
+
+      const rig = player.rig;
+      playerAnimator.update(rig, {
+        dt,
+        elapsed,
+        animTime: player.animTime,
+        speedNorm: 0,
+        isSprinting: false,
+        onGround: player.onGround,
+        velY: player.vel.y,
+        dashTimer: 0,
+        dashDuration: CONFIG.DASH_DURATION,
+        landTimer: 0,
+        landStrength: 0,
+        attackTimer: 0,
+        attackDuration: player.attackDuration,
+        comboStep: 0,
+        comboWindow: 0,
+        attackKind: 'combo',
+        inCombat: false,
+        dead: true,
+        deathTime: player.deathTimer,
+      });
+
+      rig.group.position.copy(player.pos);
+      rig.group.rotation.y = player.yaw;
+
+      const collapseSpread = clamp((player.deathTimer - 0.85) / 0.68, 0, 1);
+      rig.contactShadow.position.set(player.pos.x, groundY + 0.05, player.pos.z);
+      rig.contactShadow.scale.set(lerp(1.0, 1.48, collapseSpread), lerp(1.0, 1.16, collapseSpread), 1);
+      (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = lerp(0.34, 0.24, collapseSpread);
+
+      // Drifting fading Aether motes rising gently from fallen Kael
+      if (player.deathTimer < 2.4) {
+        player.deathWispTimer -= dt;
+        if (player.deathWispTimer <= 0) {
+          player.deathWispTimer = 0.24;
+          _treeHitPos.set(
+            player.pos.x + (Math.random() - 0.5) * 0.9,
+            player.pos.y + 0.35 + Math.random() * 0.45,
+            player.pos.z + (Math.random() - 0.5) * 0.9,
+          );
+          vfx.spawnBurst(_treeHitPos, Math.random() > 0.4 ? 0x93c5fd : 0xfda4af, 4, 0.85);
+        }
+      }
+
+      // Reveal full-screen blurred defeat screen after collapse lands
+      if (!player.deathOverlayShown && player.deathTimer >= 1.45) {
+        player.deathOverlayShown = true;
+        const subEl = document.getElementById('defeat-sub');
+        if (subEl) {
+          subEl.textContent = player.slainBy
+            ? `Struck down by ${player.slainBy}`
+            : 'Claimed by the Shattered Valley';
+        }
+        document.body.classList.add('player-defeat-blur');
+        document.getElementById('defeat-overlay')?.classList.add('visible');
+      }
+
+      // Unlock respawn action shortly after text enters to prevent accidental combat-tap skips
+      if (!player.deathButtonReady && player.deathTimer >= 2.05) {
+        player.deathButtonReady = true;
+        document.getElementById('defeat-overlay')?.classList.add('ready');
+      }
+      return;
+    }
 
     if (player.iFrameTimer > 0) player.iFrameTimer = Math.max(0, player.iFrameTimer - dt);
     if (player.comboWindow > 0) player.comboWindow = Math.max(0, player.comboWindow - dt);
@@ -3848,12 +3999,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       if (
         player.attackKind === 'combo' &&
         !player.attackHitDone &&
-        active &&
         prog >= vfxTrigger &&
         prog <= 0.64
       ) {
         const range = player.comboStep === 3 ? 4.6 : 3.9;
-        if (Math.hypot(active.pos.x - player.pos.x, active.pos.z - player.pos.z) < range) {
+        if (active && Math.hypot(active.pos.x - player.pos.x, active.pos.z - player.pos.z) < range) {
           player.attackHitDone = true;
           const dmg =
             player.comboStep === 3
@@ -3862,6 +4012,40 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
                 ? liveStats.comboDamages[1]
                 : liveStats.comboDamages[0];
           damageBoss(active, dmg, player.comboStep === 3);
+        } else {
+          // Check if Kael's sword swing struck a nearby tree trunk
+          const fwdX = Math.sin(player.yaw);
+          const fwdZ = Math.cos(player.yaw);
+          const treeReach = player.comboStep === 3 ? 2.65 : 2.25;
+          let hitTree = null as (typeof world.trees)[number] | null;
+          let closestDist = Infinity;
+          for (let i = 0; i < world.trees.length; i++) {
+            const tr = world.trees[i];
+            const dx = tr.x - player.pos.x;
+            const dz = tr.z - player.pos.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist <= tr.r + treeReach && dist < closestDist) {
+              const inv = dist > 0.001 ? 1 / dist : 1;
+              const dot = (dx * fwdX + dz * fwdZ) * inv;
+              if (dot >= 0.12) {
+                closestDist = dist;
+                hitTree = tr;
+              }
+            }
+          }
+          if (hitTree) {
+            player.attackHitDone = true;
+            const isFinisher = player.comboStep === 3;
+            audio.playTreeHit(isFinisher);
+            world.triggerTreeHit(hitTree, fwdX, fwdZ);
+            _treeHitPos.set(
+              hitTree.x - fwdX * hitTree.r * 0.75,
+              player.pos.y + 0.75,
+              hitTree.z - fwdZ * hitTree.r * 0.75,
+            );
+            vfx.spawnTreeHitVfx(_treeHitPos, hitTree.blossom);
+            vfx.triggerShake(isFinisher ? 0.08 : 0.045);
+          }
         }
       }
     }
@@ -4138,15 +4322,25 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const targetBonus = inBossCombat ? CONFIG.CAMERA_BOSS_DIST_BONUS : 0;
     camState.combatDistBonus = lerp(camState.combatDistBonus, targetBonus, 1 - Math.exp(-3.8 * dt));
 
-    const lookY = CONFIG.CAMERA_LOOK_Y + (camState.combatDistBonus / CONFIG.CAMERA_BOSS_DIST_BONUS) * 0.14;
+    if (player.dead) {
+      // Slow cinematic orbit & subtle aerial rise framing fallen Kael
+      camState.yaw += dt * 0.24;
+      camState.pitch = lerp(camState.pitch, 0.38, 1 - Math.exp(-1.6 * dt));
+    }
+
+    const deathCollapseT = player.dead ? clamp(player.deathTimer / 1.5, 0, 1) : 0;
+    const baseLookY =
+      CONFIG.CAMERA_LOOK_Y + (camState.combatDistBonus / CONFIG.CAMERA_BOSS_DIST_BONUS) * 0.14;
+    const lookY = player.dead ? lerp(baseLookY, 0.58, deathCollapseT) : baseLookY;
     _lookTarget.set(player.pos.x, player.pos.y + lookY, player.pos.z);
-    camState.target.lerp(_lookTarget, 1 - Math.exp(-14 * dt));
+    camState.target.lerp(_lookTarget, 1 - Math.exp(-(player.dead ? 5.5 : 14) * dt));
 
     const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
     const dirY = Math.sin(camState.pitch);
     const dirZ = Math.cos(camState.pitch) * Math.cos(camState.yaw);
 
-    const desiredDist = camState.distance + camState.combatDistBonus;
+    const deathDistBonus = player.dead ? clamp(player.deathTimer / 1.7, 0, 1) * 1.85 : 0;
+    const desiredDist = camState.distance + camState.combatDistBonus + deathDistBonus;
     let allowedDist = desiredDist;
     for (let s = 1; s <= 6; s++) {
       const testDist = (desiredDist * s) / 6;
@@ -4716,6 +4910,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     updateMizuchi(mizuchi, rawDt, elapsed, bossCtx);
     updateVaelor(vaelor, rawDt, elapsed, bossCtx);
     vfx.update(rawDt, onProjectileHit);
+    world.updateTrees(rawDt);
     if (!bossIntro.active && !bossDeath.active && !openingIntro.active && !sealCutscene.active) {
       updateCamera(rawDt);
     }
@@ -4892,7 +5087,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     cleanupSealCutsceneVisuals();
     cleanupBossDeathVisuals();
     closeNpcDialogue();
-    document.body.classList.remove('boss-cutscene-active');
+    document.body.classList.remove('boss-cutscene-active', 'player-defeat-blur');
+    document.getElementById('defeat-overlay')?.classList.remove('visible', 'ready');
     rpgDialogueBoxEl?.classList.remove('visible', 'interactive');
     document.getElementById('interact-prompt-btn')?.classList.remove('visible');
     document.getElementById('boss-respawn-banner')?.classList.remove('visible');

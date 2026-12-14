@@ -9,6 +9,37 @@ import {
   lerp,
 } from './constants';
 import { VFXManager } from './vfx';
+import {
+  EclipseBeamVfx,
+  EclipseMeteorVfx,
+  EclipsePillarVfx,
+  EmberPillarVfx,
+  HydroSpearVfx,
+  ShockwaveVfx,
+  TidalRingVfx,
+  WaterGeyserVfx,
+  WaterVortexVfx,
+  createEclipseBeamVfx,
+  createEclipseMeteorVfx,
+  createEclipsePillarVfx,
+  createEmberPillarVfx,
+  createHydroSpearVfx,
+  createShockwaveVfx,
+  createTelegraphMaterial,
+  createTidalRingVfx,
+  createWaterGeyserVfx,
+  createWaterVortexVfx,
+  disposeObject3D,
+  updateEclipseBeamVfx,
+  updateEclipseMeteorVfx,
+  updateEclipsePillarVfx,
+  updateEmberPillarVfx,
+  updateHydroSpearVfx,
+  updateShockwaveVfx,
+  updateTidalRingVfx,
+  updateWaterGeyserVfx,
+  updateWaterVortexVfx,
+} from './bossAttackVfx';
 
 export type BossId = 'kurogane' | 'mizuchi' | 'vaelor';
 
@@ -62,9 +93,9 @@ export interface KuroganeBoss extends BaseBoss {
   targetPos: THREE.Vector3;
   leapStartPos: THREE.Vector3;
   chargeDir: THREE.Vector3;
-  telegraphs: THREE.Mesh[];
-  shockwaves: { mesh: THREE.Mesh; x: number; z: number; radius: number; hitPlayer: boolean }[];
-  pillars: { mesh: THREE.Mesh; x: number; z: number; timer: number; erupted: boolean; fade: number }[];
+  telegraphs: { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; age: number; duration: number }[];
+  shockwaves: ShockwaveVfx[];
+  pillars: EmberPillarVfx[];
 }
 
 export interface MizuchiBoss extends BaseBoss {
@@ -83,10 +114,10 @@ export interface MizuchiBoss extends BaseBoss {
   castPulse: number;
   orbRadiusFactor: number;
   glideDir: THREE.Vector3;
-  vortexMesh: THREE.Mesh | null;
-  spears: { mesh: THREE.Mesh; dir: THREE.Vector3; speed: number; life: number; hit: boolean }[];
-  geysers: { ring: THREE.Mesh; pillar: THREE.Mesh; x: number; z: number; timer: number; erupted: boolean; fade: number }[];
-  tidalRings: { mesh: THREE.Mesh; x: number; z: number; radius: number; hitPlayer: boolean }[];
+  vortexMesh: WaterVortexVfx | null;
+  spears: HydroSpearVfx[];
+  geysers: WaterGeyserVfx[];
+  tidalRings: TidalRingVfx[];
 }
 
 export interface VaelorBoss extends BaseBoss {
@@ -106,13 +137,13 @@ export interface VaelorBoss extends BaseBoss {
   castSide: number;
   castPulse: number;
   swingHitDone: boolean;
-  beamMesh: THREE.Mesh | null;
+  beamMesh: EclipseBeamVfx | null;
   beamAngle: number;
   beamHitCooldown: number;
-  meteors: { mesh: THREE.Mesh; ring: THREE.Mesh; x: number; z: number; y: number }[];
-  geysers: { ring: THREE.Mesh; pillar: THREE.Mesh; x: number; z: number; timer: number; erupted: boolean; fade: number }[];
-  shockwaves: { mesh: THREE.Mesh; x: number; z: number; radius: number; hitPlayer: boolean }[];
-  telegraphs: THREE.Mesh[];
+  meteors: EclipseMeteorVfx[];
+  geysers: EclipsePillarVfx[];
+  shockwaves: ShockwaveVfx[];
+  telegraphs: { mesh: THREE.Mesh; mat: THREE.ShaderMaterial; age: number; duration: number }[];
 }
 
 export interface BossContext {
@@ -628,11 +659,20 @@ export function buildKurogane(scene: THREE.Scene, toonGradientMap: THREE.DataTex
 }
 
 export function clearKuroganeHazards(scene: THREE.Scene, kurogane: KuroganeBoss) {
-  kurogane.telegraphs.forEach((t) => scene.remove(t));
+  kurogane.telegraphs.forEach((t) => {
+    scene.remove(t.mesh);
+    disposeObject3D(t.mesh);
+  });
   kurogane.telegraphs = [];
-  kurogane.shockwaves.forEach((s) => scene.remove(s.mesh));
+  kurogane.shockwaves.forEach((s) => {
+    scene.remove(s.group);
+    disposeObject3D(s.group);
+  });
   kurogane.shockwaves = [];
-  kurogane.pillars.forEach((p) => scene.remove(p.mesh));
+  kurogane.pillars.forEach((p) => {
+    scene.remove(p.group);
+    disposeObject3D(p.group);
+  });
   kurogane.pillars = [];
   kurogane.guardAuraMesh.visible = false;
 }
@@ -719,22 +759,18 @@ export function tryKuroganeParry(
     ctx.vfx.hitStopTimer = 0.068;
     ctx.vfx.triggerShake(0.26);
 
-    // Subtle ground telegraph for his incoming counter-riposte so the player can dash!
-    const ripGeo = new THREE.CircleGeometry(6.1, 18, -Math.PI * 0.36 + Math.PI * 0.5, Math.PI * 0.72);
-    const ripMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.48,
-      depthWrite: false,
-    });
+    // Animated molten-gold telegraph for his incoming counter-riposte so the player can dash!
+    const ripGeo = new THREE.CircleGeometry(6.1, 24, -Math.PI * 0.36 + Math.PI * 0.5, Math.PI * 0.72);
+    const ripMat = createTelegraphMaterial('crimson', true);
+    ripMat.uniforms.uColorBase.value.setHex(0xf59e0b);
+    ripMat.uniforms.uColorHot.value.setHex(0xfef08a);
     const ripTele = new THREE.Mesh(ripGeo, ripMat);
     ripTele.position.set(kurogane.pos.x, SHRINE_ARENA.plateauY + 0.13, kurogane.pos.z);
     ripTele.rotation.order = 'YXZ';
     ripTele.rotation.y = kurogane.yaw;
     ripTele.rotation.x = Math.PI / 2;
     ctx.scene.add(ripTele);
-    kurogane.telegraphs.push(ripTele);
+    kurogane.telegraphs.push({ mesh: ripTele, mat: ripMat, age: 0, duration: kurogane.stateTimer });
     return 'parried';
   }
 
@@ -794,38 +830,44 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
     resetKurogane(kurogane, ctx);
   }
 
-  const addKuroTelegraph = (geo: THREE.BufferGeometry, x: number, z: number, rotY = 0) => {
-    const m = new THREE.Mesh(
-      geo,
-      new THREE.MeshBasicMaterial({
-        color: 0xef4444,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.45,
-        depthWrite: false,
-      }),
-    );
+  const addKuroTelegraph = (
+    geo: THREE.BufferGeometry,
+    x: number,
+    z: number,
+    rotY = 0,
+    duration = 0.65,
+    isRadial = true,
+  ) => {
+    const mat = createTelegraphMaterial('crimson', isRadial);
+    const m = new THREE.Mesh(geo, mat);
     m.position.set(x, SHRINE_ARENA.plateauY + 0.12, z);
     m.rotation.order = 'YXZ';
     m.rotation.y = rotY;
     m.rotation.x = Math.PI / 2;
     ctx.scene.add(m);
-    kurogane.telegraphs.push(m);
+    kurogane.telegraphs.push({ mesh: m, mat, age: 0, duration });
     return m;
   };
+
+  for (let i = 0; i < kurogane.telegraphs.length; i++) {
+    const t = kurogane.telegraphs[i];
+    t.age += dt;
+    t.mat.uniforms.uTime.value = elapsed;
+    t.mat.uniforms.uProgress.value = clamp(t.age / Math.max(0.1, t.duration), 0, 1);
+  }
 
   for (let i = kurogane.shockwaves.length - 1; i >= 0; i--) {
     const sw = kurogane.shockwaves[i];
     sw.radius += 16.0 * dt;
-    sw.mesh.scale.setScalar(sw.radius);
-    (sw.mesh.material as THREE.MeshBasicMaterial).opacity = clamp(1.0 - sw.radius / 19.0, 0, 0.85);
+    updateShockwaveVfx(sw, 19.0, elapsed);
     const pd = Math.hypot(ctx.playerPos.x - sw.x, ctx.playerPos.z - sw.z);
     if (!sw.hitPlayer && Math.abs(pd - sw.radius) < 1.15 && ctx.playerPos.y < SHRINE_ARENA.plateauY + 1.1) {
       sw.hitPlayer = true;
       ctx.damagePlayer(18);
     }
     if (sw.radius > 19.0) {
-      ctx.scene.remove(sw.mesh);
+      ctx.scene.remove(sw.group);
+      disposeObject3D(sw.group);
       kurogane.shockwaves.splice(i, 1);
     }
   }
@@ -835,18 +877,19 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
     pil.timer -= dt;
     if (pil.timer <= 0 && !pil.erupted) {
       pil.erupted = true;
-      pil.mesh.scale.set(1, 1, 1);
-      pil.mesh.position.y = SHRINE_ARENA.plateauY + 5.5;
-      (pil.mesh.material as THREE.MeshBasicMaterial).opacity = 0.9;
+      pil.group.visible = true;
+      pil.group.scale.set(0.6, 0.15, 0.6);
       ctx.audio.playBossSlam();
-      ctx.vfx.triggerShake(0.25);
+      ctx.vfx.triggerShake(0.28);
+      ctx.vfx.spawnBurst(new THREE.Vector3(pil.x, SHRINE_ARENA.plateauY + 0.8, pil.z), 0xfbbf24, 14, 2.5);
+      ctx.vfx.spawnBurst(new THREE.Vector3(pil.x, SHRINE_ARENA.plateauY + 1.2, pil.z), 0xf43f5e, 10, 2.0);
       if (Math.hypot(ctx.playerPos.x - pil.x, ctx.playerPos.z - pil.z) < 2.6) ctx.damagePlayer(22);
     }
     if (pil.erupted) {
-      pil.fade -= dt;
-      (pil.mesh.material as THREE.MeshBasicMaterial).opacity = clamp(pil.fade / 0.45, 0, 0.9);
+      updateEmberPillarVfx(pil, dt, elapsed);
       if (pil.fade <= 0) {
-        ctx.scene.remove(pil.mesh);
+        ctx.scene.remove(pil.group);
+        disposeObject3D(pil.group);
         kurogane.pillars.splice(i, 1);
       }
     }
@@ -958,15 +1001,10 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
             k === 0
               ? clamp(ctx.playerPos.z, SHRINE_ARENA.z - 18, SHRINE_ARENA.z + 18)
               : SHRINE_ARENA.z + Math.sin(ang) * rad;
-          addKuroTelegraph(new THREE.CircleGeometry(2.5, 20), px, pz);
-          const pilMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(2.1, 2.3, 11.0, 14),
-            new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.0 }),
-          );
-          pilMesh.position.set(px, SHRINE_ARENA.plateauY - 10, pz);
-          pilMesh.scale.set(0.01, 0.01, 0.01);
-          ctx.scene.add(pilMesh);
-          kurogane.pillars.push({ mesh: pilMesh, x: px, z: pz, timer: 1.05, erupted: false, fade: 0.45 });
+          addKuroTelegraph(new THREE.CircleGeometry(2.55, 28), px, pz, 0, 1.05, true);
+          const pilVfx = createEmberPillarVfx(px, SHRINE_ARENA.plateauY, pz, 1.05);
+          ctx.scene.add(pilVfx.group);
+          kurogane.pillars.push(pilVfx);
         }
       } else if (distP < 6.4 || roll < 0.52) {
         kurogane.state = 'CLEAVE_WINDUP';
@@ -974,10 +1012,12 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
         kurogane.swingHitDone = false;
         ctx.audio.playBossWindup();
         addKuroTelegraph(
-          new THREE.CircleGeometry(6.0, 18, -Math.PI * 0.35 + Math.PI * 0.5, Math.PI * 0.7),
+          new THREE.CircleGeometry(6.0, 24, -Math.PI * 0.35 + Math.PI * 0.5, Math.PI * 0.7),
           kurogane.pos.x,
           kurogane.pos.z,
           kurogane.yaw,
+          0.54,
+          true,
         );
       } else if (roll < 0.78) {
         kurogane.state = 'LEAP_WINDUP';
@@ -992,7 +1032,7 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
         }
         kurogane.leapStartPos.copy(kurogane.pos);
         ctx.audio.playBossWindup();
-        addKuroTelegraph(new THREE.CircleGeometry(3.8, 22), kurogane.targetPos.x, kurogane.targetPos.z);
+        addKuroTelegraph(new THREE.CircleGeometry(3.8, 28), kurogane.targetPos.x, kurogane.targetPos.z, 0, 1.12, true);
       } else {
         kurogane.state = 'CHARGE_WINDUP';
         kurogane.stateTimer = 0.68;
@@ -1002,7 +1042,7 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
         ctx.audio.playBossWindup();
         const rect = new THREE.PlaneGeometry(3.2, 14.0);
         rect.translate(0, 7.0, 0);
-        addKuroTelegraph(rect, kurogane.pos.x, kurogane.pos.z, kurogane.yaw);
+        addKuroTelegraph(rect, kurogane.pos.x, kurogane.pos.z, kurogane.yaw, 0.68, false);
       }
     }
   } else if (kurogane.state === 'GUARD_STANCE') {
@@ -1033,10 +1073,12 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
         kurogane.swingHitDone = false;
         ctx.audio.playBossWindup();
         addKuroTelegraph(
-          new THREE.CircleGeometry(6.0, 18, -Math.PI * 0.35 + Math.PI * 0.5, Math.PI * 0.7),
+          new THREE.CircleGeometry(6.0, 24, -Math.PI * 0.35 + Math.PI * 0.5, Math.PI * 0.7),
           kurogane.pos.x,
           kurogane.pos.z,
           kurogane.yaw,
+          0.48,
+          true,
         );
       } else {
         kurogane.state = 'CHASE';
@@ -1239,23 +1281,13 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
       ctx.audio.playBossSlam();
       ctx.vfx.triggerShake(0.44);
       ctx.vfx.spawnBurst(kurogane.pos, 0xf43f5e, 20, 3.0);
+      ctx.vfx.spawnBurst(kurogane.pos, 0xfef08a, 12, 2.2);
       if (Math.hypot(ctx.playerPos.x - kurogane.pos.x, ctx.playerPos.z - kurogane.pos.z) < 4.0) {
         ctx.damagePlayer(24);
       }
-      const swGeo = new THREE.RingGeometry(0.85, 1.0, 32);
-      swGeo.rotateX(-Math.PI / 2);
-      const swMesh = new THREE.Mesh(
-        swGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0xf43f5e,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.85,
-        }),
-      );
-      swMesh.position.set(kurogane.pos.x, SHRINE_ARENA.plateauY + 0.16, kurogane.pos.z);
-      ctx.scene.add(swMesh);
-      kurogane.shockwaves.push({ mesh: swMesh, x: kurogane.pos.x, z: kurogane.pos.z, radius: 1.0, hitPlayer: false });
+      const swVfx = createShockwaveVfx(kurogane.pos.x, SHRINE_ARENA.plateauY + 0.1, kurogane.pos.z, 'crimson');
+      ctx.scene.add(swVfx.group);
+      kurogane.shockwaves.push(swVfx);
       kurogane.state = 'RECOVER';
       kurogane.stateTimer = 0.85;
       kurogane.attackCooldown = 1.5;
@@ -1334,7 +1366,10 @@ export function updateKurogane(kurogane: KuroganeBoss, dt: number, elapsed: numb
     dampRate = 12;
 
     if (kurogane.stateTimer <= 0) {
-      kurogane.telegraphs.forEach((t) => ctx.scene.remove(t));
+      kurogane.telegraphs.forEach((t) => {
+        ctx.scene.remove(t.mesh);
+        disposeObject3D(t.mesh);
+      });
       kurogane.telegraphs = [];
       kurogane.state = 'RECOVER';
       kurogane.stateTimer = 0.6;
@@ -1739,17 +1774,26 @@ export function buildMizuchi(scene: THREE.Scene, toonGradientMap: THREE.DataText
 }
 
 export function clearMizuchiHazards(scene: THREE.Scene, mizuchi: MizuchiBoss, monsoonRain: THREE.Points) {
-  mizuchi.spears.forEach((s) => scene.remove(s.mesh));
+  mizuchi.spears.forEach((s) => {
+    scene.remove(s.group);
+    disposeObject3D(s.group);
+  });
   mizuchi.spears = [];
   mizuchi.geysers.forEach((g) => {
     scene.remove(g.ring);
+    disposeObject3D(g.ring);
     scene.remove(g.pillar);
+    disposeObject3D(g.pillar);
   });
   mizuchi.geysers = [];
-  mizuchi.tidalRings.forEach((r) => scene.remove(r.mesh));
+  mizuchi.tidalRings.forEach((r) => {
+    scene.remove(r.group);
+    disposeObject3D(r.group);
+  });
   mizuchi.tidalRings = [];
   if (mizuchi.vortexMesh) {
-    scene.remove(mizuchi.vortexMesh);
+    scene.remove(mizuchi.vortexMesh.group);
+    disposeObject3D(mizuchi.vortexMesh.group);
     mizuchi.vortexMesh = null;
   }
   monsoonRain.visible = false;
@@ -1825,26 +1869,22 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
   }
 
   const spawnHydroSpear = () => {
-    const spearGeo = new THREE.ConeGeometry(0.24, 2.2, 6);
-    spearGeo.rotateX(Math.PI * 0.5);
-    const spearMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
-    const mesh = new THREE.Mesh(spearGeo, spearMat);
     const startPos = mizuchi.pos.clone();
     startPos.y += 2.6;
     startPos.x += (Math.random() - 0.5) * 3.0;
     startPos.z += (Math.random() - 0.5) * 3.0;
-    mesh.position.copy(startPos);
 
     const dir = new THREE.Vector3(
       ctx.playerPos.x - startPos.x,
       ctx.playerPos.y + 1.0 - startPos.y,
       ctx.playerPos.z - startPos.z,
     ).normalize();
-    mesh.lookAt(startPos.clone().add(dir));
-    ctx.scene.add(mesh);
+    const spearVfx = createHydroSpearVfx(startPos, dir);
+    ctx.scene.add(spearVfx.group);
 
     ctx.audio.playHydroSpear();
-    mizuchi.spears.push({ mesh, dir, speed: 24.0, life: 2.2, hit: false });
+    ctx.vfx.spawnBurst(startPos, 0xbae6fd, 5, 1.1);
+    mizuchi.spears.push(spearVfx);
   };
 
   const spawnWaterGeyserAt = (x: number, z: number) => {
@@ -1856,45 +1896,32 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
       z = WATER_ARENA.z + (dz / d) * WATER_ARENA.bossMaxDist;
     }
 
-    const ringGeo = new THREE.RingGeometry(0.3, 2.5, 24);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ring = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-      }),
-    );
-    ring.position.set(x, WATER_ARENA.waterY + 0.08, z);
-    ctx.scene.add(ring);
-
-    const pilGeo = new THREE.CylinderGeometry(1.6, 2.2, 12.0, 14);
-    const pillar = new THREE.Mesh(
-      pilGeo,
-      new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.0 }),
-    );
-    pillar.position.set(x, WATER_ARENA.waterY - 10, z);
-    pillar.scale.set(0.01, 0.01, 0.01);
-    ctx.scene.add(pillar);
-
-    mizuchi.geysers.push({ ring, pillar, x, z, timer: 0.95, erupted: false, fade: 0.5 });
+    const geyserVfx = createWaterGeyserVfx(x, WATER_ARENA.waterY, z, 0.95);
+    ctx.scene.add(geyserVfx.ring);
+    ctx.scene.add(geyserVfx.pillar);
+    mizuchi.geysers.push(geyserVfx);
   };
 
   _spearTargetVec.set(ctx.playerPos.x, ctx.playerPos.y + 1.0, ctx.playerPos.z);
   for (let i = mizuchi.spears.length - 1; i >= 0; i--) {
     const s = mizuchi.spears[i];
     s.life -= dt;
-    s.mesh.position.addScaledVector(s.dir, s.speed * dt);
-    if (!s.hit && s.mesh.position.distanceTo(_spearTargetVec) < 1.35) {
+    s.trailTimer -= dt;
+    updateHydroSpearVfx(s, dt, elapsed);
+    if (s.trailTimer <= 0) {
+      s.trailTimer = 0.065;
+      ctx.vfx.spawnBurst(s.group.position, 0x7dd3fc, 2, 0.65);
+    }
+    if (!s.hit && s.group.position.distanceTo(_spearTargetVec) < 1.35) {
       s.hit = true;
+      ctx.vfx.spawnBurst(s.group.position, 0xbae6fd, 12, 2.2);
       ctx.damagePlayer(15);
     }
-    if (s.life <= 0 || s.mesh.position.y < WATER_ARENA.floorY) {
-      ctx.vfx.spawnWaterRipple(s.mesh.position.x, WATER_ARENA.waterY, s.mesh.position.z, 2.2);
-      ctx.scene.remove(s.mesh);
+    if (s.life <= 0 || s.group.position.y < WATER_ARENA.floorY) {
+      ctx.vfx.spawnWaterRipple(s.group.position.x, WATER_ARENA.waterY, s.group.position.z, 2.8);
+      ctx.vfx.spawnBurst(s.group.position, 0xe0f2fe, 8, 1.8);
+      ctx.scene.remove(s.group);
+      disposeObject3D(s.group);
       mizuchi.spears.splice(i, 1);
     }
   }
@@ -1904,38 +1931,38 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
     g.timer -= dt;
     if (g.timer <= 0 && !g.erupted) {
       g.erupted = true;
-      g.pillar.scale.set(1, 1, 1);
-      g.pillar.position.y = WATER_ARENA.waterY + 5.8;
-      (g.pillar.material as THREE.MeshBasicMaterial).opacity = 0.85;
-      (g.ring.material as THREE.MeshBasicMaterial).opacity = 0;
+      g.pillar.visible = true;
+      g.pillar.scale.set(0.65, 0.1, 0.65);
+      g.ring.visible = false;
       ctx.audio.playGeyserBlast();
-      ctx.vfx.triggerShake(0.22);
-      ctx.vfx.spawnBurst(new THREE.Vector3(g.x, WATER_ARENA.waterY + 1.0, g.z), 0x67e8f9, 10, 2.2);
+      ctx.vfx.triggerShake(0.25);
+      ctx.vfx.spawnWaterRipple(g.x, WATER_ARENA.waterY, g.z, 4.4);
+      ctx.vfx.spawnBurst(new THREE.Vector3(g.x, WATER_ARENA.waterY + 1.1, g.z), 0x67e8f9, 14, 2.5);
+      ctx.vfx.spawnBurst(new THREE.Vector3(g.x, WATER_ARENA.waterY + 1.8, g.z), 0xe0f2fe, 10, 2.1);
       if (Math.hypot(ctx.playerPos.x - g.x, ctx.playerPos.z - g.z) < 2.65) ctx.damagePlayer(20);
     }
-    if (g.erupted) {
-      g.fade -= dt;
-      (g.pillar.material as THREE.MeshBasicMaterial).opacity = clamp(g.fade / 0.5, 0, 0.85);
-      if (g.fade <= 0) {
-        ctx.scene.remove(g.ring);
-        ctx.scene.remove(g.pillar);
-        mizuchi.geysers.splice(i, 1);
-      }
+    updateWaterGeyserVfx(g, dt, elapsed);
+    if (g.erupted && g.fade <= 0) {
+      ctx.scene.remove(g.ring);
+      disposeObject3D(g.ring);
+      ctx.scene.remove(g.pillar);
+      disposeObject3D(g.pillar);
+      mizuchi.geysers.splice(i, 1);
     }
   }
 
   for (let i = mizuchi.tidalRings.length - 1; i >= 0; i--) {
     const tr = mizuchi.tidalRings[i];
     tr.radius += 15.5 * dt;
-    tr.mesh.scale.setScalar(tr.radius);
-    (tr.mesh.material as THREE.MeshBasicMaterial).opacity = clamp(1.0 - tr.radius / 24.0, 0, 0.85);
+    updateTidalRingVfx(tr, elapsed);
     const pd = Math.hypot(ctx.playerPos.x - tr.x, ctx.playerPos.z - tr.z);
     if (!tr.hitPlayer && Math.abs(pd - tr.radius) < 1.15 && ctx.playerPos.y < WATER_ARENA.waterY + 1.05) {
       tr.hitPlayer = true;
       ctx.damagePlayer(18);
     }
     if (tr.radius > 24.0) {
-      ctx.scene.remove(tr.mesh);
+      ctx.scene.remove(tr.group);
+      disposeObject3D(tr.group);
       mizuchi.tidalRings.splice(i, 1);
     }
   }
@@ -2014,20 +2041,8 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
         mizuchi.state = 'VORTEX_PULL';
         mizuchi.stateTimer = 1.8;
         ctx.audio.playVortexHum();
-        const vGeo = new THREE.RingGeometry(1.0, 9.5, 32);
-        vGeo.rotateX(-Math.PI / 2);
-        mizuchi.vortexMesh = new THREE.Mesh(
-          vGeo,
-          new THREE.MeshBasicMaterial({
-            color: 0x38bdf8,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.45,
-            depthWrite: false,
-          }),
-        );
-        mizuchi.vortexMesh.position.set(mizuchi.pos.x, WATER_ARENA.waterY + 0.1, mizuchi.pos.z);
-        ctx.scene.add(mizuchi.vortexMesh);
+        mizuchi.vortexMesh = createWaterVortexVfx(mizuchi.pos.x, WATER_ARENA.waterY, mizuchi.pos.z);
+        ctx.scene.add(mizuchi.vortexMesh.group);
       } else if (roll < 0.46) {
         mizuchi.state = 'SPEAR_VOLLEY';
         mizuchi.subCount = mizuchi.phase === 2 ? 5 : 3;
@@ -2166,20 +2181,9 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
     if (mizuchi.stateTimer <= 0) {
       ctx.audio.playGeyserBlast();
       ctx.vfx.triggerShake(0.32);
-      const trGeo = new THREE.RingGeometry(0.85, 1.0, 36);
-      trGeo.rotateX(-Math.PI / 2);
-      const trMesh = new THREE.Mesh(
-        trGeo,
-        new THREE.MeshBasicMaterial({
-          color: 0x38bdf8,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.85,
-        }),
-      );
-      trMesh.position.set(mizuchi.pos.x, WATER_ARENA.waterY + 0.14, mizuchi.pos.z);
-      ctx.scene.add(trMesh);
-      mizuchi.tidalRings.push({ mesh: trMesh, x: mizuchi.pos.x, z: mizuchi.pos.z, radius: 1.0, hitPlayer: false });
+      const trVfx = createTidalRingVfx(mizuchi.pos.x, WATER_ARENA.waterY, mizuchi.pos.z);
+      ctx.scene.add(trVfx.group);
+      mizuchi.tidalRings.push(trVfx);
       mizuchi.state = 'RING_RELEASE';
       mizuchi.stateTimer = 0.36;
     }
@@ -2214,19 +2218,22 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
     tOrbFactor = 1.42;
     dampRate = 11;
 
-    if (mizuchi.vortexMesh) mizuchi.vortexMesh.rotation.y += dt * 4.5;
+    if (mizuchi.vortexMesh) updateWaterVortexVfx(mizuchi.vortexMesh, dt, elapsed);
     if (!ctx.playerDead && ctx.playerDashTimer <= 0 && distP > 1.8 && distP < 18.0) {
       ctx.playerPos.x -= (toPX / distP) * 5.2 * dt;
       ctx.playerPos.z -= (toPZ / distP) * 5.2 * dt;
     }
     if (mizuchi.stateTimer <= 0) {
       if (mizuchi.vortexMesh) {
-        ctx.scene.remove(mizuchi.vortexMesh);
+        ctx.scene.remove(mizuchi.vortexMesh.group);
+        disposeObject3D(mizuchi.vortexMesh.group);
         mizuchi.vortexMesh = null;
       }
-      ctx.audio.playGeyserBlast();
+      ctx.audio.playMizuchiVortexBurst();
       ctx.vfx.triggerShake(0.45);
-      ctx.vfx.spawnBurst(mizuchi.pos, 0x38bdf8, 24, 3.6);
+      ctx.vfx.spawnWaterRipple(mizuchi.pos.x, WATER_ARENA.waterY, mizuchi.pos.z, 7.5);
+      ctx.vfx.spawnBurst(mizuchi.pos, 0x38bdf8, 24, 3.8);
+      ctx.vfx.spawnBurst(mizuchi.pos, 0xe0f2fe, 16, 3.2);
       if (distP < 9.5) ctx.damagePlayer(26);
       mizuchi.state = 'RECOVER';
       mizuchi.stateTimer = 1.35;
@@ -2639,22 +2646,33 @@ export function buildVaelor(scene: THREE.Scene, toonGradientMap: THREE.DataTextu
 }
 
 export function clearVaelorHazards(scene: THREE.Scene, vaelor: VaelorBoss) {
-  vaelor.telegraphs.forEach((t) => scene.remove(t));
+  vaelor.telegraphs.forEach((t) => {
+    scene.remove(t.mesh);
+    disposeObject3D(t.mesh);
+  });
   vaelor.telegraphs = [];
   vaelor.meteors.forEach((m) => {
-    scene.remove(m.mesh);
+    scene.remove(m.group);
+    disposeObject3D(m.group);
     scene.remove(m.ring);
+    disposeObject3D(m.ring);
   });
   vaelor.meteors = [];
   vaelor.geysers.forEach((g) => {
     scene.remove(g.ring);
+    disposeObject3D(g.ring);
     scene.remove(g.pillar);
+    disposeObject3D(g.pillar);
   });
   vaelor.geysers = [];
-  vaelor.shockwaves.forEach((s) => scene.remove(s.mesh));
+  vaelor.shockwaves.forEach((s) => {
+    scene.remove(s.group);
+    disposeObject3D(s.group);
+  });
   vaelor.shockwaves = [];
   if (vaelor.beamMesh) {
-    scene.remove(vaelor.beamMesh);
+    scene.remove(vaelor.beamMesh.group);
+    disposeObject3D(vaelor.beamMesh.group);
     vaelor.beamMesh = null;
   }
 }
@@ -2727,29 +2745,10 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       tx = ECLIPSE_ARENA.x + (dx / d) * ECLIPSE_ARENA.bossMaxDist;
       tz = ECLIPSE_ARENA.z + (dz / d) * ECLIPSE_ARENA.bossMaxDist;
     }
-    const ringGeo = new THREE.RingGeometry(0.4, 2.7, 24);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ring = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xe879f9,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.62,
-        depthWrite: false,
-      }),
-    );
-    ring.position.set(tx, ECLIPSE_ARENA.floorY + 0.14, tz);
-    ctx.scene.add(ring);
-
-    const mMesh = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(1.15, 0),
-      new THREE.MeshBasicMaterial({ color: 0xc084fc }),
-    );
-    mMesh.position.set(tx, ECLIPSE_ARENA.floorY + 28, tz);
-    ctx.scene.add(mMesh);
-
-    vaelor.meteors.push({ mesh: mMesh, ring, x: tx, z: tz, y: ECLIPSE_ARENA.floorY + 28 });
+    const meteorVfx = createEclipseMeteorVfx(tx, ECLIPSE_ARENA.floorY, tz);
+    ctx.scene.add(meteorVfx.ring);
+    ctx.scene.add(meteorVfx.group);
+    vaelor.meteors.push(meteorVfx);
   };
 
   const spawnEclipseGeyser = (tx: number, tz: number) => {
@@ -2760,45 +2759,33 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       tx = ECLIPSE_ARENA.x + (dx / d) * ECLIPSE_ARENA.bossMaxDist;
       tz = ECLIPSE_ARENA.z + (dz / d) * ECLIPSE_ARENA.bossMaxDist;
     }
-    const ringGeo = new THREE.RingGeometry(0.3, 2.5, 22);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ring = new THREE.Mesh(
-      ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.58,
-        depthWrite: false,
-      }),
-    );
-    ring.position.set(tx, ECLIPSE_ARENA.floorY + 0.12, tz);
-    ctx.scene.add(ring);
-
-    const pillar = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.6, 2.2, 12.0, 14),
-      new THREE.MeshBasicMaterial({ color: 0xa855f7, transparent: true, opacity: 0.0 }),
-    );
-    pillar.position.set(tx, ECLIPSE_ARENA.floorY - 10, tz);
-    pillar.scale.set(0.01, 0.01, 0.01);
-    ctx.scene.add(pillar);
-
-    vaelor.geysers.push({ ring, pillar, x: tx, z: tz, timer: 0.85, erupted: false, fade: 0.45 });
+    const pillarVfx = createEclipsePillarVfx(tx, ECLIPSE_ARENA.floorY, tz, 0.85);
+    ctx.scene.add(pillarVfx.ring);
+    ctx.scene.add(pillarVfx.pillar);
+    vaelor.geysers.push(pillarVfx);
   };
+
+  for (let i = 0; i < vaelor.telegraphs.length; i++) {
+    const t = vaelor.telegraphs[i];
+    t.age += dt;
+    t.mat.uniforms.uTime.value = elapsed;
+    t.mat.uniforms.uProgress.value = clamp(t.age / Math.max(0.1, t.duration), 0, 1);
+  }
 
   for (let i = vaelor.meteors.length - 1; i >= 0; i--) {
     const m = vaelor.meteors[i];
-    m.y -= 30.0 * dt;
-    m.mesh.position.y = m.y;
-    m.mesh.rotation.x += dt * 4;
-    m.mesh.rotation.z += dt * 3;
+    updateEclipseMeteorVfx(m, dt, elapsed);
     if (m.y <= ECLIPSE_ARENA.floorY + 0.6) {
       ctx.audio.playBossSlam();
-      ctx.vfx.triggerShake(0.26);
-      ctx.vfx.spawnBurst(new THREE.Vector3(m.x, ECLIPSE_ARENA.floorY + 0.5, m.z), 0xe879f9, 14, 2.5);
+      ctx.audio.playEclipseBurst(false);
+      ctx.vfx.triggerShake(0.28);
+      ctx.vfx.spawnBurst(new THREE.Vector3(m.x, ECLIPSE_ARENA.floorY + 0.5, m.z), 0xe879f9, 16, 2.8);
+      ctx.vfx.spawnBurst(new THREE.Vector3(m.x, ECLIPSE_ARENA.floorY + 0.8, m.z), 0xfde047, 10, 2.2);
       if (Math.hypot(ctx.playerPos.x - m.x, ctx.playerPos.z - m.z) < 2.85) ctx.damagePlayer(22);
-      ctx.scene.remove(m.mesh);
+      ctx.scene.remove(m.group);
+      disposeObject3D(m.group);
       ctx.scene.remove(m.ring);
+      disposeObject3D(m.ring);
       vaelor.meteors.splice(i, 1);
     }
   }
@@ -2808,37 +2795,37 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
     g.timer -= dt;
     if (g.timer <= 0 && !g.erupted) {
       g.erupted = true;
-      g.pillar.scale.set(1, 1, 1);
-      g.pillar.position.y = ECLIPSE_ARENA.floorY + 5.8;
-      (g.pillar.material as THREE.MeshBasicMaterial).opacity = 0.85;
-      (g.ring.material as THREE.MeshBasicMaterial).opacity = 0;
-      ctx.audio.playGeyserBlast();
-      ctx.vfx.triggerShake(0.22);
+      g.pillar.visible = true;
+      g.pillar.scale.set(0.65, 0.12, 0.65);
+      g.ring.visible = false;
+      ctx.audio.playEclipseBurst(false);
+      ctx.vfx.triggerShake(0.25);
+      ctx.vfx.spawnBurst(new THREE.Vector3(g.x, ECLIPSE_ARENA.floorY + 1.0, g.z), 0xc084fc, 14, 2.5);
+      ctx.vfx.spawnBurst(new THREE.Vector3(g.x, ECLIPSE_ARENA.floorY + 1.4, g.z), 0xfde047, 10, 2.0);
       if (Math.hypot(ctx.playerPos.x - g.x, ctx.playerPos.z - g.z) < 2.65) ctx.damagePlayer(20);
     }
-    if (g.erupted) {
-      g.fade -= dt;
-      (g.pillar.material as THREE.MeshBasicMaterial).opacity = clamp(g.fade / 0.45, 0, 0.85);
-      if (g.fade <= 0) {
-        ctx.scene.remove(g.ring);
-        ctx.scene.remove(g.pillar);
-        vaelor.geysers.splice(i, 1);
-      }
+    updateEclipsePillarVfx(g, dt, elapsed);
+    if (g.erupted && g.fade <= 0) {
+      ctx.scene.remove(g.ring);
+      disposeObject3D(g.ring);
+      ctx.scene.remove(g.pillar);
+      disposeObject3D(g.pillar);
+      vaelor.geysers.splice(i, 1);
     }
   }
 
   for (let i = vaelor.shockwaves.length - 1; i >= 0; i--) {
     const sw = vaelor.shockwaves[i];
     sw.radius += 17.5 * dt;
-    sw.mesh.scale.setScalar(sw.radius);
-    (sw.mesh.material as THREE.MeshBasicMaterial).opacity = clamp(1.0 - sw.radius / 23.0, 0, 0.88);
+    updateShockwaveVfx(sw, 23.0, elapsed);
     const pd = Math.hypot(ctx.playerPos.x - sw.x, ctx.playerPos.z - sw.z);
     if (!sw.hitPlayer && Math.abs(pd - sw.radius) < 1.2 && ctx.playerPos.y < ECLIPSE_ARENA.floorY + 1.15) {
       sw.hitPlayer = true;
       ctx.damagePlayer(20);
     }
     if (sw.radius > 23.0) {
-      ctx.scene.remove(sw.mesh);
+      ctx.scene.remove(sw.group);
+      disposeObject3D(sw.group);
       vaelor.shockwaves.splice(i, 1);
     }
   }
@@ -2924,20 +2911,12 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
         vaelor.pos.x = bx;
         vaelor.pos.z = bz;
         vaelor.yaw = Math.atan2(ctx.playerPos.x - bx, ctx.playerPos.z - bz);
-        const warnRing = new THREE.Mesh(
-          new THREE.RingGeometry(0.4, 4.8, 24),
-          new THREE.MeshBasicMaterial({
-            color: 0xe879f9,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.55,
-            depthWrite: false,
-          }),
-        );
+        const warnMat = createTelegraphMaterial('eclipse', true);
+        const warnRing = new THREE.Mesh(new THREE.CircleGeometry(4.9, 32), warnMat);
         warnRing.rotation.x = -Math.PI / 2;
         warnRing.position.set(vaelor.pos.x, ECLIPSE_ARENA.floorY + 0.14, vaelor.pos.z);
         ctx.scene.add(warnRing);
-        vaelor.telegraphs.push(warnRing);
+        vaelor.telegraphs.push({ mesh: warnRing, mat: warnMat, age: 0, duration: 0.46 });
       } else if (roll < 0.8) {
         vaelor.state = 'METEOR_CAST';
         vaelor.subCount = vaelor.phase === 2 ? 6 : 5;
@@ -2954,15 +2933,9 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
           Math.atan2(ctx.playerPos.z - ECLIPSE_ARENA.z, ctx.playerPos.x - ECLIPSE_ARENA.x) - 0.9;
         vaelor.yaw = Math.atan2(Math.cos(vaelor.beamAngle), Math.sin(vaelor.beamAngle));
         ctx.audio.playLaserHum();
-        const beamGeo = new THREE.CylinderGeometry(0.32, 0.32, 24.0, 10);
-        beamGeo.rotateZ(Math.PI * 0.5);
-        beamGeo.translate(12.0, 0, 0);
-        vaelor.beamMesh = new THREE.Mesh(
-          beamGeo,
-          new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.88 }),
-        );
-        vaelor.beamMesh.position.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 1.1, ECLIPSE_ARENA.z);
-        ctx.scene.add(vaelor.beamMesh);
+        vaelor.beamMesh = createEclipseBeamVfx(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 1.15, ECLIPSE_ARENA.z);
+        vaelor.beamMesh.group.rotation.y = -vaelor.beamAngle;
+        ctx.scene.add(vaelor.beamMesh.group);
       }
     }
   } else if (vaelor.state === 'BLINK_WARN') {
@@ -2981,7 +2954,10 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
 
     vaelor.stateTimer -= dt;
     if (vaelor.stateTimer <= 0) {
-      vaelor.telegraphs.forEach((t) => ctx.scene.remove(t));
+      vaelor.telegraphs.forEach((t) => {
+        ctx.scene.remove(t.mesh);
+        disposeObject3D(t.mesh);
+      });
       vaelor.telegraphs = [];
       vaelor.state = 'BLINK_SLASH';
       vaelor.stateTimer = 0.38;
@@ -3007,6 +2983,7 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
 
     if (!vaelor.swingHitDone && p >= 0.22) {
       vaelor.swingHitDone = true;
+      ctx.audio.playEclipseBurst(true);
       ctx.vfx.spawnSlashArc(vaelor.pos, vaelor.yaw, 5.4, 0xe879f9, 0.22, 0.36, 0.28, 1, 1.45);
       ctx.vfx.spawnSlashArc(vaelor.pos, vaelor.yaw, 5.4, 0xfde047, -0.22, -0.36, 0.28, -1, 1.45);
       ctx.vfx.triggerShake(0.30);
@@ -3069,9 +3046,21 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
     dampRate = 14;
 
     if (vaelor.beamMesh) {
-      vaelor.beamMesh.rotation.y = -vaelor.beamAngle;
+      vaelor.beamMesh.group.rotation.y = -vaelor.beamAngle;
+      updateEclipseBeamVfx(vaelor.beamMesh, dt, elapsed);
       const bx = Math.cos(vaelor.beamAngle);
       const bz = Math.sin(vaelor.beamAngle);
+      vaelor.beamMesh.sparkTimer -= dt;
+      if (vaelor.beamMesh.sparkTimer <= 0) {
+        vaelor.beamMesh.sparkTimer = 0.08;
+        const sparkDist = 5.0 + Math.random() * 14.0;
+        ctx.vfx.spawnBurst(
+          new THREE.Vector3(ECLIPSE_ARENA.x + bx * sparkDist, ECLIPSE_ARENA.floorY + 0.35, ECLIPSE_ARENA.z + bz * sparkDist),
+          Math.random() < 0.5 ? 0xfde047 : 0xe879f9,
+          3,
+          1.4,
+        );
+      }
       const px = ctx.playerPos.x - ECLIPSE_ARENA.x;
       const pz = ctx.playerPos.z - ECLIPSE_ARENA.z;
       const proj = px * bx + pz * bz;
@@ -3089,7 +3078,8 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
     }
     if (vaelor.stateTimer <= 0) {
       if (vaelor.beamMesh) {
-        ctx.scene.remove(vaelor.beamMesh);
+        ctx.scene.remove(vaelor.beamMesh.group);
+        disposeObject3D(vaelor.beamMesh.group);
         vaelor.beamMesh = null;
       }
       vaelor.state = 'RECOVER';
@@ -3117,21 +3107,11 @@ export function updateVaelor(vaelor: VaelorBoss, dt: number, elapsed: number, ct
       vaelor.subTimer = 0.42;
       if (vaelor.subCount <= 0) {
         ctx.audio.playBossSlam();
+        ctx.audio.playEclipseBurst(true);
         ctx.vfx.triggerShake(0.38);
-        const swGeo = new THREE.RingGeometry(0.85, 1.0, 36);
-        swGeo.rotateX(-Math.PI / 2);
-        const swMesh = new THREE.Mesh(
-          swGeo,
-          new THREE.MeshBasicMaterial({
-            color: 0xf43f5e,
-            side: THREE.DoubleSide,
-            transparent: true,
-            opacity: 0.88,
-          }),
-        );
-        swMesh.position.set(vaelor.pos.x, ECLIPSE_ARENA.floorY + 0.16, vaelor.pos.z);
-        ctx.scene.add(swMesh);
-        vaelor.shockwaves.push({ mesh: swMesh, x: vaelor.pos.x, z: vaelor.pos.z, radius: 1.0, hitPlayer: false });
+        const swVfx = createShockwaveVfx(vaelor.pos.x, ECLIPSE_ARENA.floorY + 0.1, vaelor.pos.z, 'eclipse');
+        ctx.scene.add(swVfx.group);
+        vaelor.shockwaves.push(swVfx);
         vaelor.state = 'CONVERGENCE_SLAM';
         vaelor.stateTimer = 0.38;
       }

@@ -287,12 +287,41 @@ export default function App() {
       {/* Floating Anime Damage Numbers */}
       <div id="damage-layer" />
 
-      {/* Defeated Overlay */}
-      <div id="defeat-overlay">
-        <div id="defeat-title">DEFEATED</div>
-        <button id="respawn-btn" className="overlay-btn">
-          Respawn at Plaza
-        </button>
+      {/* Full-Screen Cinematic Blurred Defeat Overlay */}
+      <div
+        id="defeat-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="defeat-title"
+        aria-describedby="defeat-sub"
+      >
+        <div id="defeat-ambient-glow" aria-hidden="true" />
+        <div id="defeat-content">
+          <div id="defeat-kicker">THE AETHER FADES</div>
+          <div id="defeat-line-top" className="defeat-hairline" aria-hidden="true" />
+          <h2 id="defeat-title">FALLEN</h2>
+          <div id="defeat-line-bottom" className="defeat-hairline" aria-hidden="true" />
+          <p id="defeat-sub">Claimed by the Shattered Valley</p>
+          <div id="defeat-actions">
+            <button id="respawn-btn" type="button">
+              <span className="respawn-btn-sheen" aria-hidden="true" />
+              <svg
+                className="respawn-btn-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 2.75 15.2 9.2 21.25 12 15.2 14.8 12 21.25 8.8 14.8 2.75 12 8.8 9.2Z" />
+              </svg>
+              <span className="respawn-btn-label">Respawn at Plaza</span>
+            </button>
+            <div id="defeat-hint">Press Space or Enter to rise again</div>
+          </div>
+        </div>
       </div>
 
       {/* Boss Defeated Banner */}

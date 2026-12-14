@@ -24,6 +24,11 @@ export class AudioEngine {
     slash?: AudioBuffer;
     impact?: AudioBuffer;
     parry?: AudioBuffer;
+    waterSplash?: AudioBuffer;
+    eclipseBlast?: AudioBuffer;
+    powerPunch?: AudioBuffer;
+    hitTree?: AudioBuffer;
+    respawnReveal?: AudioBuffer;
   } = {};
   private bossBgmEl: HTMLAudioElement | null = null;
   private bossBgmSource: MediaElementAudioSourceNode | null = null;
@@ -110,10 +115,26 @@ export class AudioEngine {
 
   private loadCustomSfx() {
     if (!this.ctx) return;
-    const files: { key: 'slash' | 'impact' | 'parry'; url: string }[] = [
+    const files: {
+      key:
+        | 'slash'
+        | 'impact'
+        | 'parry'
+        | 'waterSplash'
+        | 'eclipseBlast'
+        | 'powerPunch'
+        | 'hitTree'
+        | 'respawnReveal';
+      url: string;
+    }[] = [
       { key: 'slash', url: '/audio/sword-slash.mp3' },
       { key: 'impact', url: '/audio/sword-impact.mp3' },
       { key: 'parry', url: '/audio/sword-parry.mp3' },
+      { key: 'waterSplash', url: '/audio/water-splash.mp3' },
+      { key: 'eclipseBlast', url: '/audio/eclipse-blast.mp3' },
+      { key: 'powerPunch', url: '/audio/power-punch.mp3' },
+      { key: 'hitTree', url: '/audio/hit-tree.mp3' },
+      { key: 'respawnReveal', url: '/audio/respawn-reveal.mp3' },
     ];
     files.forEach(({ key, url }) => {
       fetch(url)
@@ -753,13 +774,16 @@ export class AudioEngine {
 
   playBossSlam() {
     if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.powerPunch) {
+      this.playSfxBuffer(this.sfxBuffers.powerPunch, 0.96, 0.92 + (Math.random() - 0.5) * 0.1);
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(130, now);
     osc.frequency.exponentialRampToValueAtTime(32, now + 0.45);
-    g.gain.setValueAtTime(0.6, now);
+    g.gain.setValueAtTime(this.sfxBuffers.powerPunch ? 0.36 : 0.6, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
     osc.connect(g);
     g.connect(this.sfxGain);
@@ -789,13 +813,16 @@ export class AudioEngine {
 
   playHydroSpear() {
     if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.waterSplash) {
+      this.playSfxBuffer(this.sfxBuffers.waterSplash, 0.46, 1.48 + (Math.random() - 0.5) * 0.14);
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(1150, now);
     osc.frequency.exponentialRampToValueAtTime(420, now + 0.16);
-    g.gain.setValueAtTime(0.24, now);
+    g.gain.setValueAtTime(0.2, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(g);
     g.connect(this.sfxGain);
@@ -804,7 +831,12 @@ export class AudioEngine {
   }
 
   playGeyserBlast() {
-    if (!this.ctx || !this.enabled || !this.noiseBuffer || !this.sfxGain) return;
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.waterSplash) {
+      this.playSfxBuffer(this.sfxBuffers.waterSplash, 0.96, 0.96 + (Math.random() - 0.5) * 0.12);
+      return;
+    }
+    if (!this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -822,6 +854,103 @@ export class AudioEngine {
     flt.connect(g);
     g.connect(this.sfxGain);
     src.start(now, 0, 0.4);
+  }
+
+  playMizuchiVortexBurst() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.waterSplash) {
+      this.playSfxBuffer(this.sfxBuffers.waterSplash, 1.08, 0.84);
+    }
+    if (this.sfxBuffers.powerPunch) {
+      this.playSfxBuffer(this.sfxBuffers.powerPunch, 0.72, 0.86);
+    }
+    if (!this.sfxBuffers.waterSplash) {
+      this.playGeyserBlast();
+    }
+  }
+
+  playEclipseBurst(isHeavy = false) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.eclipseBlast) {
+      const rate = isHeavy
+        ? 0.84 + (Math.random() - 0.5) * 0.06
+        : 1.0 + (Math.random() - 0.5) * 0.1;
+      this.playSfxBuffer(this.sfxBuffers.eclipseBlast, isHeavy ? 1.04 : 0.86, rate);
+      if (isHeavy && this.sfxBuffers.powerPunch) {
+        this.playSfxBuffer(this.sfxBuffers.powerPunch, 0.68, 0.88);
+      }
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const flt = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(isHeavy ? 260 : 340, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + (isHeavy ? 0.38 : 0.24));
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(1100, now);
+    flt.Q.value = 1.6;
+    g.gain.setValueAtTime(isHeavy ? 0.44 : 0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isHeavy ? 0.4 : 0.26));
+    osc.connect(flt);
+    flt.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.42);
+  }
+
+  playTreeHit(isHeavy = false) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.hitTree) {
+      const rate = isHeavy
+        ? 0.9 + (Math.random() - 0.5) * 0.08
+        : 1.02 + (Math.random() - 0.5) * 0.12;
+      this.playSfxBuffer(this.sfxBuffers.hitTree, isHeavy ? 1.0 : 0.84, rate);
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isHeavy ? 170 : 210, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.11);
+    g.gain.setValueAtTime(isHeavy ? 0.42 : 0.3, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  playPlayerDeath() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    [329.63, 246.94, 174.61].forEach((f, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx === 2 ? 'sine' : 'triangle';
+      const t0 = now + idx * 0.11;
+      osc.frequency.setValueAtTime(f, t0);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.72, t0 + 0.65);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(idx === 2 ? 0.28 : 0.18, t0 + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.75);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.78);
+    });
+  }
+
+  playRespawnReveal() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.respawnReveal) {
+      this.playSfxBuffer(this.sfxBuffers.respawnReveal, 0.95, 1.0);
+      return;
+    }
+    this.playHealChime();
   }
 
   playVortexHum() {
@@ -897,6 +1026,9 @@ export class AudioEngine {
 
   playLaserHum() {
     if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.eclipseBlast) {
+      this.playSfxBuffer(this.sfxBuffers.eclipseBlast, 0.78, 0.94);
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();

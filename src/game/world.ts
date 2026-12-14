@@ -28,8 +28,22 @@ export interface Collider {
   r: number;
 }
 
+export interface WorldTree {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  blossom: boolean;
+  group: THREE.Group;
+  hitShake: number;
+  shakePhase: number;
+  hitDirX: number;
+  hitDirZ: number;
+}
+
 export interface WorldHandles {
   colliders: Collider[];
+  trees: WorldTree[];
   clouds: THREE.Group[];
   monolithGroup: THREE.Group;
   monolithRings: THREE.Group[];
@@ -56,6 +70,8 @@ export interface WorldHandles {
   village: VillageHandles;
   updateLandmarks: (dt: number, elapsed: number) => void;
   updateBossArenas: (dt: number, elapsed: number, engaged: BossArenaEngagement) => void;
+  triggerTreeHit: (tree: WorldTree, dirX: number, dirZ: number) => void;
+  updateTrees: (dt: number) => void;
   spawnSkyBeam: (fromX: number, fromY: number, fromZ: number, colorHex: number) => void;
   clearSkyBeams: () => void;
 }
@@ -176,6 +192,8 @@ export function buildWorld(
   rng: () => number,
 ): WorldHandles {
   const colliders: Collider[] = [];
+  const trees: WorldTree[] = [];
+  const shakingTrees: WorldTree[] = [];
   const clouds: THREE.Group[] = [];
   const monolithRings: THREE.Group[] = [];
   const monolithButtresses: THREE.Mesh[] = [];
@@ -666,7 +684,8 @@ export function buildWorld(
       treeCache.blossomMats = [toonMat(0xf9a8d4), toonMat(0xfbcfe8), toonMat(0xf472b6)];
     }
     const group = new THREE.Group();
-    group.position.set(x, getTerrainHeight(x, z), z);
+    const treeY = getTerrainHeight(x, z);
+    group.position.set(x, treeY, z);
     group.rotation.y = rng() * Math.PI * 2;
 
     const trunk = new THREE.Mesh(treeCache.trunkGeo, treeCache.trunkMat);
@@ -690,7 +709,20 @@ export function buildWorld(
     });
 
     scene.add(group);
-    addCollider(x, z, 0.58 * scale);
+    const colRadius = 0.58 * scale;
+    addCollider(x, z, colRadius);
+    trees.push({
+      x,
+      y: treeY,
+      z,
+      r: colRadius,
+      blossom,
+      group,
+      hitShake: 0,
+      shakePhase: 0,
+      hitDirX: 0,
+      hitDirZ: 1,
+    });
   }
 
   // =========================================================================
@@ -917,8 +949,38 @@ export function buildWorld(
     skyBeams.length = 0;
   }
 
+  function triggerTreeHit(tree: WorldTree, dirX: number, dirZ: number) {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    tree.hitDirX = dirX / len;
+    tree.hitDirZ = dirZ / len;
+    tree.hitShake = 1.0;
+    tree.shakePhase = 0;
+    if (!shakingTrees.includes(tree)) {
+      shakingTrees.push(tree);
+    }
+  }
+
+  function updateTrees(dt: number) {
+    for (let i = shakingTrees.length - 1; i >= 0; i--) {
+      const tree = shakingTrees[i];
+      tree.shakePhase += dt * 28.0;
+      tree.hitShake = Math.max(0, tree.hitShake - dt * 2.5);
+      if (tree.hitShake <= 0.001) {
+        tree.group.rotation.x = 0;
+        tree.group.rotation.z = 0;
+        tree.hitShake = 0;
+        shakingTrees.splice(i, 1);
+      } else {
+        const amp = Math.sin(tree.shakePhase) * tree.hitShake * tree.hitShake * 0.075;
+        tree.group.rotation.x = tree.hitDirZ * amp;
+        tree.group.rotation.z = -tree.hitDirX * amp;
+      }
+    }
+  }
+
   return {
     colliders,
+    trees,
     clouds,
     monolithGroup,
     monolithRings,
@@ -945,6 +1007,8 @@ export function buildWorld(
     village,
     updateLandmarks: landmarks.update,
     updateBossArenas: bossArenas.update,
+    triggerTreeHit,
+    updateTrees,
     spawnSkyBeam,
     clearSkyBeams,
   };
