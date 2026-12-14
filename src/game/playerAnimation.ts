@@ -285,37 +285,112 @@ export function createPlayerAnimator() {
         target.swordZ = lerp(0.14, 0.32, k);
       }
     } else if (dashTimer > 0) {
-      // Sleek low-profile Shadow Step dash lunge
-      blendRate = 26.0;
-      scarfBoost = 1.45;
+      // Realistic 3-phase athletic dodge-dash:
+      // Phase 1: Explosive coiled push-off -> Phase 2: Dynamic bounding stride -> Phase 3: Grounded foot-plant brake
+      scarfBoost = 1.5;
       const dashProg = clamp(1 - dashTimer / Math.max(0.01, p.dashDuration), 0, 1);
-      const peak = Math.sin(dashProg * Math.PI);
 
-      target.bodyY = -0.18 * (0.45 + 0.55 * peak);
-      target.pelvisX = 0.16;
-      target.pelvisY = -0.26;
-      target.torsoX = 0.44 + peak * 0.12;
-      target.torsoY = 0.34;
-      target.headX = -0.46;
-      target.headY = -0.08;
+      if (dashProg < 0.28) {
+        // Phase 1: Deep coiled launch & rear-leg explosive push-off
+        const k = easeOutCubic(dashProg / 0.28);
+        blendRate = 36.0;
 
-      // Athletic sprint-lunge legs
-      target.lLegX = -0.78;
-      target.lShinX = 0.72;
-      target.rLegX = 0.86;
-      target.rShinX = 0.52;
+        target.bodyY = lerp(-0.04, -0.22, k);
+        target.bodyPitch = lerp(0.0, 0.14, k);
+        target.pelvisX = lerp(0.08, 0.20, k);
+        target.pelvisY = lerp(0.0, -0.30, k);
+        target.pelvisZ = lerp(0.0, -0.06, k);
 
-      // Katana swept dynamically backward like an anime swordsman dash
-      target.rArmX = 0.92;
-      target.rArmZ = 0.24;
-      target.rForeX = -0.32;
-      target.swordX = 2.05;
-      target.swordZ = 0.18;
+        target.torsoX = lerp(0.16, 0.44, k);
+        target.torsoY = lerp(0.08, 0.38, k);
+        target.torsoZ = lerp(0.0, 0.08, k);
+        target.headX = lerp(-0.12, -0.42, k);
+        target.headY = lerp(0.0, -0.14, k);
 
-      // Leading off-hand tucked cleanly forward
-      target.lArmX = -0.68;
-      target.lArmZ = -0.18;
-      target.lForeX = -0.95;
+        // Front knee drives explosively forward while back leg extends straight pushing off ground
+        target.lLegX = lerp(-0.25, -1.06, k);
+        target.lShinX = lerp(0.35, 1.18, k);
+        target.rLegX = lerp(0.25, 1.04, k);
+        target.rShinX = lerp(0.35, 0.22, k);
+
+        // Off-hand drives forward across chest; katana whips cleanly behind right hip
+        target.lArmX = lerp(-0.35, -0.92, k);
+        target.lArmZ = lerp(-0.12, -0.16, k);
+        target.lForeX = lerp(-0.45, -1.08, k);
+
+        target.rArmX = lerp(0.35, 0.96, k);
+        target.rArmZ = lerp(0.16, 0.28, k);
+        target.rForeX = lerp(-0.36, -0.28, k);
+        target.swordX = lerp(1.65, 2.08, k);
+        target.swordZ = lerp(0.10, 0.20, k);
+      } else if (dashProg < 0.72) {
+        // Phase 2: Dynamic mid-dash bounding stride (legs actively scissor through momentum!)
+        const k = easeInOutQuad((dashProg - 0.28) / 0.44);
+        const arcLift = Math.sin(k * Math.PI) * 0.11;
+        blendRate = 28.0;
+
+        target.bodyY = lerp(-0.22, -0.10, k) + arcLift;
+        target.bodyPitch = lerp(0.14, 0.08, k);
+        target.pelvisX = lerp(0.20, 0.14, k);
+        target.pelvisY = lerp(-0.30, 0.22, k);
+        target.pelvisZ = lerp(-0.06, 0.05, k);
+
+        target.torsoX = lerp(0.44, 0.34, k);
+        target.torsoY = lerp(0.38, -0.14, k);
+        target.torsoZ = lerp(0.08, -0.06, k);
+        target.headX = lerp(-0.42, -0.28, k);
+        target.headY = lerp(-0.14, 0.08, k);
+
+        // Front leg reaches smoothly forward to catch landing while back leg folds up & swings through
+        target.lLegX = lerp(-1.06, -0.58, k);
+        target.lShinX = lerp(1.18, 0.44, k);
+        target.rLegX = lerp(1.04, 0.32, k);
+        target.rShinX = lerp(0.22, 1.18, k);
+
+        // Natural athletic arm counter-pump during the bound
+        target.lArmX = lerp(-0.92, 0.34, k);
+        target.lArmZ = lerp(-0.16, -0.24, k);
+        target.lForeX = lerp(-1.08, -0.78, k);
+
+        target.rArmX = lerp(0.96, 0.68, k);
+        target.rArmZ = lerp(0.28, 0.24, k);
+        target.rForeX = lerp(-0.28, -0.44, k);
+        target.swordX = lerp(2.08, 1.94, k);
+        target.swordZ = lerp(0.20, 0.14, k);
+      } else {
+        // Phase 3: Grounded front-foot plant & weight absorption braking into stance/run
+        const k = easeOutCubic((dashProg - 0.72) / 0.28);
+        const plantDip = Math.sin(k * Math.PI) * 0.09;
+        blendRate = 24.0;
+
+        target.bodyY = lerp(-0.10, -0.06, k) - plantDip;
+        target.bodyPitch = lerp(0.08, 0.0, k);
+        target.pelvisX = lerp(0.14, 0.08, k);
+        target.pelvisY = lerp(0.22, 0.06, k);
+        target.pelvisZ = lerp(0.05, 0.0, k);
+
+        target.torsoX = lerp(0.34, 0.18, k);
+        target.torsoY = lerp(-0.14, 0.08, k);
+        target.torsoZ = lerp(-0.06, 0.0, k);
+        target.headX = lerp(-0.28, -0.14, k);
+        target.headY = lerp(0.08, -0.04, k);
+
+        // Front knee absorbs landing weight while trailing leg cycles forward cleanly
+        target.lLegX = lerp(-0.58, -0.26, k);
+        target.lShinX = lerp(0.44, 0.78, k) - k * 0.32;
+        target.rLegX = lerp(0.32, -0.18, k);
+        target.rShinX = lerp(1.18, 0.38, k);
+
+        target.lArmX = lerp(0.34, -0.36, k);
+        target.lArmZ = lerp(-0.24, -0.16, k);
+        target.lForeX = lerp(-0.78, -0.72, k);
+
+        target.rArmX = lerp(0.68, 0.42, k);
+        target.rArmZ = lerp(0.24, 0.18, k);
+        target.rForeX = lerp(-0.44, -0.50, k);
+        target.swordX = lerp(1.94, 1.66, k);
+        target.swordZ = lerp(0.14, 0.08, k);
+      }
     } else if (!onGround) {
       // Jump Rise -> Apex -> Descent transitions based on vertical velocity
       blendRate = 14.0;
@@ -342,58 +417,71 @@ export function createPlayerAnimator() {
       target.rForeX = -0.42;
       target.swordX = lerp(1.85, 1.52, fallBlend);
     } else if (speedNorm > 0.04) {
-      // Smooth Walk -> Run -> Anime Sprint locomotion with hip-shoulder counter-rotation!
-      blendRate = 18.0;
-      const sprintBlend = smoothstep01((speedNorm - 0.52) / 0.42);
+      // Distinct 3-Tier Gait: Normal Walk -> Medium Combat Run -> Full-Speed Anime Sprint
+      blendRate = 19.0;
+      const runBlend = smoothstep01((speedNorm - 0.30) / 0.24); // 0 = calm walk, 1 = medium combat run
+      const sprintBlend = smoothstep01((speedNorm - 0.72) / 0.24); // 0 = medium run, 1 = full-speed sprint
       const stride = Math.sin(animTime);
       const strideCos = Math.cos(animTime);
 
-      // Natural double-step vertical bounce (lifts at passing phase, compresses on foot plant)
+      // Dynamic double-step vertical bounce (calm walk -> lively running spring -> low athletic sprint)
       const doubleBounce = Math.abs(stride);
-      const strideDrop = lerp(0.03, 0.10, sprintBlend);
-      target.bodyY = doubleBounce * lerp(0.055, 0.09, sprintBlend) - strideDrop;
+      const bounceAmp = lerp(lerp(0.042, 0.088, runBlend), 0.095, sprintBlend);
+      const strideDrop = lerp(lerp(0.02, 0.07, runBlend), 0.105, sprintBlend);
+      target.bodyY = doubleBounce * bounceAmp - strideDrop;
 
-      // Athletic forward lean + subtle lateral weight shift over planted foot
-      target.pelvisX = lerp(0.04, 0.12, sprintBlend);
-      target.pelvisY = -stride * lerp(0.14, 0.22, sprintBlend);
-      target.pelvisZ = stride * lerp(0.025, 0.048, sprintBlend);
+      // Athletic forward lean + hip-shoulder counter-rotation
+      target.pelvisX = lerp(lerp(0.03, 0.09, runBlend), 0.13, sprintBlend);
+      target.pelvisY = -stride * lerp(lerp(0.11, 0.19, runBlend), 0.23, sprintBlend);
+      target.pelvisZ = stride * lerp(lerp(0.02, 0.042, runBlend), 0.05, sprintBlend);
 
-      // Counter-rotating upper torso (true human gait biomechanics!)
-      target.torsoX = lerp(0.09, 0.30, sprintBlend) + Math.abs(strideCos) * 0.035;
-      target.torsoY = stride * lerp(0.18, 0.28, sprintBlend) + sprintBlend * 0.14;
-      target.torsoZ = -stride * lerp(0.03, 0.055, sprintBlend);
+      target.torsoX =
+        lerp(lerp(0.06, 0.22, runBlend), 0.31, sprintBlend) +
+        Math.abs(strideCos) * lerp(0.02, 0.042, runBlend);
+      target.torsoY =
+        stride * lerp(lerp(0.14, 0.24, runBlend), 0.28, sprintBlend) +
+        runBlend * 0.08 +
+        sprintBlend * 0.08;
+      target.torsoZ = -stride * lerp(lerp(0.022, 0.048, runBlend), 0.058, sprintBlend);
 
-      // Head counter-stabilizes toward the horizon
-      target.headX = -target.torsoX * 0.62 - 0.02;
-      target.headY = -target.torsoY * 0.45;
+      // Head stays focused level toward horizon / enemy
+      target.headX = -target.torsoX * 0.65 - 0.02;
+      target.headY = -target.torsoY * 0.48;
 
-      // Realistic articulated legs: front swing lifts knee, back push extends then folds shin smoothly
-      const legAmp = lerp(0.68, 1.06, sprintBlend);
+      // Articulated legs: walk stride -> brisk athletic running knee-drive -> full sprint lunge
+      const legAmp = lerp(lerp(0.56, 0.90, runBlend), 1.07, sprintBlend);
       target.lLegX = stride * legAmp;
       target.rLegX = -stride * legAmp;
 
-      // Knee flexion peaks cleanly during leg recovery swing & softens at foot strike
-      const lKneeSwing = Math.max(0, -strideCos) * lerp(0.85, 1.28, sprintBlend);
-      const lKneePlant = Math.max(0, stride) * lerp(0.18, 0.28, sprintBlend);
+      const kneeSwingAmp = lerp(lerp(0.68, 1.12, runBlend), 1.28, sprintBlend);
+      const kneePlantAmp = lerp(lerp(0.14, 0.25, runBlend), 0.29, sprintBlend);
+      const lKneeSwing = Math.max(0, -strideCos) * kneeSwingAmp;
+      const lKneePlant = Math.max(0, stride) * kneePlantAmp;
       target.lShinX = lKneeSwing + lKneePlant + 0.08;
 
-      const rKneeSwing = Math.max(0, strideCos) * lerp(0.85, 1.28, sprintBlend);
-      const rKneePlant = Math.max(0, -stride) * lerp(0.18, 0.28, sprintBlend);
+      const rKneeSwing = Math.max(0, strideCos) * kneeSwingAmp;
+      const rKneePlant = Math.max(0, -stride) * kneePlantAmp;
       target.rShinX = rKneeSwing + rKneePlant + 0.08;
 
-      // Left arm swings naturally while walking, pumps athletically while sprinting
-      target.lArmX = -stride * lerp(0.62, 0.95, sprintBlend) - sprintBlend * 0.14;
-      target.lArmZ = lerp(-0.10, -0.18, sprintBlend);
-      target.lForeX = lerp(-0.28, -0.98, sprintBlend) - Math.max(0, stride) * 0.25;
+      // Left arm: relaxed walk swing -> bent-elbow athletic run pump -> high-energy sprint drive
+      target.lArmX =
+        -stride * lerp(lerp(0.48, 0.86, runBlend), 0.96, sprintBlend) -
+        runBlend * 0.08 -
+        sprintBlend * 0.08;
+      target.lArmZ = lerp(lerp(-0.08, -0.15, runBlend), -0.19, sprintBlend);
+      target.lForeX =
+        lerp(lerp(-0.22, -0.84, runBlend), -1.0, sprintBlend) -
+        Math.max(0, stride) * lerp(0.12, 0.26, runBlend);
 
-      // Right sword arm: relaxed counter-swing in walk -> swept cleanly back in sprint (anime swordsman run!)
-      const walkRightArm = stride * 0.45 + 0.16;
-      const sprintRightArm = 0.72 + stride * 0.22;
-      target.rArmX = lerp(walkRightArm, sprintRightArm, sprintBlend);
-      target.rArmZ = lerp(0.12, 0.24, sprintBlend);
-      target.rForeX = lerp(-0.32, -0.38, sprintBlend);
-      target.swordX = lerp(DEFAULT_SWORD_X + 0.18, 2.02, sprintBlend);
-      target.swordZ = lerp(0.06, 0.14, sprintBlend);
+      // Right sword arm: relaxed side walk -> agile combat-ready run -> swept-back full anime sprint
+      const walkRightArm = stride * 0.36 + 0.14;
+      const runRightArm = 0.50 + stride * 0.28;
+      const sprintRightArm = 0.74 + stride * 0.22;
+      target.rArmX = lerp(lerp(walkRightArm, runRightArm, runBlend), sprintRightArm, sprintBlend);
+      target.rArmZ = lerp(lerp(0.10, 0.20, runBlend), 0.25, sprintBlend);
+      target.rForeX = lerp(lerp(-0.26, -0.52, runBlend), -0.38, sprintBlend);
+      target.swordX = lerp(lerp(DEFAULT_SWORD_X + 0.14, 1.76, runBlend), 2.02, sprintBlend);
+      target.swordZ = lerp(lerp(0.05, 0.11, runBlend), 0.14, sprintBlend);
     } else {
       // Relaxed Natural Breathing Idle <-> Focused Samurai Combat Guard Stance
       blendRate = 11.0;
