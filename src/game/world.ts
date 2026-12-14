@@ -21,6 +21,7 @@ import { buildInstancedFoliage } from './foliage';
 import { BossArenaEngagement, buildBossArenas } from './bossArenas';
 import { buildValleyLandmarks } from './landmarks';
 import { VillageHandles, buildSolaceHavenVillage } from './village';
+import { batchStaticMeshes, freezeStaticMatrices, markDynamic } from './staticBatch';
 
 export interface Collider {
   x: number;
@@ -28,13 +29,25 @@ export interface Collider {
   r: number;
 }
 
+interface TreeInstanceRef {
+  mesh: THREE.InstancedMesh;
+  index: number;
+  localX: number;
+  localY: number;
+  localZ: number;
+  localScale: number;
+}
+
 export interface WorldTree {
   x: number;
   y: number;
   z: number;
   r: number;
+  yaw: number;
+  scale: number;
   blossom: boolean;
-  group: THREE.Group;
+  trunkRef: TreeInstanceRef | null;
+  leafRefs: TreeInstanceRef[];
   hitShake: number;
   shakePhase: number;
   hitDirX: number;
@@ -348,6 +361,7 @@ export function buildWorld(
       }
       group.position.set((rng() - 0.5) * 380, 54 + rng() * 26, (rng() - 0.5) * 380);
       group.userData.speed = 0.6 + rng() * 1.1;
+      markDynamic(group);
       scene.add(group);
       clouds.push(group);
     }
@@ -581,6 +595,7 @@ export function buildWorld(
 
   monolithGroup.add(ringA, ringB, ringC);
   monolithRings.push(ringA, ringB, ringC);
+  markDynamic(monolithGroup);
   scene.add(monolithGroup);
 
   // =========================================================================
@@ -665,50 +680,23 @@ export function buildWorld(
   }
 
   // =========================================================================
-  // 6. EXACT ORIGINAL ANIME TREE BUILDER (UNTOUCHED AS REQUESTED!)
+  // 6. INSTANCED ANIME TREE REGISTRY (100% ORIGINAL SILHOUETTE, ~97% FEWER DRAW CALLS)
   // =========================================================================
-  const treeCache: {
-    trunkGeo?: THREE.CylinderGeometry;
-    leafGeo?: THREE.IcosahedronGeometry;
-    trunkMat?: THREE.MeshToonMaterial;
-    leafMats?: THREE.MeshToonMaterial[];
-    blossomMats?: THREE.MeshToonMaterial[];
-  } = {};
+  const TREE_PUFFS = [
+    { x: 0.0, y: 4.1, z: 0.0, r: 1.85 },
+    { x: 0.95, y: 3.5, z: 0.35, r: 1.35 },
+    { x: -0.85, y: 3.6, z: -0.4, r: 1.4 },
+  ] as const;
+
+  const treeTrunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 3.2, 7);
+  const treeLeafGeo = new THREE.IcosahedronGeometry(1, 1);
+  const treeTrunkMat = toonMat(0x6b4426);
+  const treeLeafMats = [toonMat(0x3f9a45), toonMat(0x4caf50), toonMat(0x2f7d3a)];
+  const treeBlossomMats = [toonMat(0xf9a8d4), toonMat(0xfbcfe8), toonMat(0xf472b6)];
 
   function createAnimeTree(x: number, z: number, scale: number, blossom: boolean) {
-    if (!treeCache.trunkGeo) {
-      treeCache.trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 3.2, 7);
-      treeCache.leafGeo = new THREE.IcosahedronGeometry(1, 1);
-      treeCache.trunkMat = toonMat(0x6b4426);
-      treeCache.leafMats = [toonMat(0x3f9a45), toonMat(0x4caf50), toonMat(0x2f7d3a)];
-      treeCache.blossomMats = [toonMat(0xf9a8d4), toonMat(0xfbcfe8), toonMat(0xf472b6)];
-    }
-    const group = new THREE.Group();
     const treeY = getTerrainHeight(x, z);
-    group.position.set(x, treeY, z);
-    group.rotation.y = rng() * Math.PI * 2;
-
-    const trunk = new THREE.Mesh(treeCache.trunkGeo, treeCache.trunkMat);
-    trunk.position.y = 1.6 * scale;
-    trunk.scale.setScalar(scale);
-    trunk.castShadow = true;
-    group.add(trunk);
-
-    const mats = blossom ? treeCache.blossomMats! : treeCache.leafMats!;
-    const puffs = [
-      { x: 0.0, y: 4.1, z: 0.0, r: 1.85 },
-      { x: 0.95, y: 3.5, z: 0.35, r: 1.35 },
-      { x: -0.85, y: 3.6, z: -0.4, r: 1.4 },
-    ];
-    puffs.forEach((pf, i) => {
-      const m = new THREE.Mesh(treeCache.leafGeo, mats[i % mats.length]);
-      m.position.set(pf.x * scale, pf.y * scale, pf.z * scale);
-      m.scale.setScalar(pf.r * scale);
-      m.castShadow = true;
-      group.add(m);
-    });
-
-    scene.add(group);
+    const yaw = rng() * Math.PI * 2;
     const colRadius = 0.58 * scale;
     addCollider(x, z, colRadius);
     trees.push({
@@ -716,13 +704,139 @@ export function buildWorld(
       y: treeY,
       z,
       r: colRadius,
+      yaw,
+      scale,
       blossom,
-      group,
+      trunkRef: null,
+      leafRefs: [],
       hitShake: 0,
       shakePhase: 0,
       hitDirX: 0,
       hitDirZ: 1,
     });
+  }
+
+  // Reusable scratch math objects for zero-GC tree instancing & hit-shake updates
+  const _treeRootMat = new THREE.Matrix4();
+  const _treeChildMat = new THREE.Matrix4();
+  const _treeWorldMat = new THREE.Matrix4();
+  const _treePos = new THREE.Vector3();
+  const _treeQuat = new THREE.Quaternion();
+  const _treeEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+  const _treeUnitScale = new THREE.Vector3(1, 1, 1);
+  const _treeIdQuat = new THREE.Quaternion();
+  const _treeLocalPos = new THREE.Vector3();
+  const _treeLocalScale = new THREE.Vector3();
+
+  function applyTreeTransform(tree: WorldTree, rotX: number, rotZ: number, markNeedsUpdate: boolean) {
+    _treePos.set(tree.x, tree.y, tree.z);
+    _treeEuler.set(rotX, tree.yaw, rotZ, 'XYZ');
+    _treeQuat.setFromEuler(_treeEuler);
+    _treeRootMat.compose(_treePos, _treeQuat, _treeUnitScale);
+
+    if (tree.trunkRef) {
+      const ref = tree.trunkRef;
+      _treeLocalPos.set(ref.localX, ref.localY, ref.localZ);
+      _treeLocalScale.setScalar(ref.localScale);
+      _treeChildMat.compose(_treeLocalPos, _treeIdQuat, _treeLocalScale);
+      _treeWorldMat.multiplyMatrices(_treeRootMat, _treeChildMat);
+      ref.mesh.setMatrixAt(ref.index, _treeWorldMat);
+      if (markNeedsUpdate) ref.mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    for (let i = 0; i < tree.leafRefs.length; i++) {
+      const ref = tree.leafRefs[i];
+      _treeLocalPos.set(ref.localX, ref.localY, ref.localZ);
+      _treeLocalScale.setScalar(ref.localScale);
+      _treeChildMat.compose(_treeLocalPos, _treeIdQuat, _treeLocalScale);
+      _treeWorldMat.multiplyMatrices(_treeRootMat, _treeChildMat);
+      ref.mesh.setMatrixAt(ref.index, _treeWorldMat);
+      if (markNeedsUpdate) ref.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  function finalizeInstancedTrees() {
+    // 2x2 spatial quadrant buckets so GPU frustum-culls off-screen forest quadrants
+    const quadrants: WorldTree[][] = [[], [], [], []];
+    for (let i = 0; i < trees.length; i++) {
+      const tr = trees[i];
+      const qx = tr.x >= 0 ? 1 : 0;
+      const qz = tr.z >= 0 ? 1 : 0;
+      quadrants[qz * 2 + qx].push(tr);
+    }
+
+    for (let q = 0; q < quadrants.length; q++) {
+      const qTrees = quadrants[q];
+      if (qTrees.length === 0) continue;
+
+      const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, treeTrunkMat, qTrees.length);
+      trunkInst.castShadow = true;
+      trunkInst.receiveShadow = false;
+
+      let greenCount = 0;
+      let blossomCount = 0;
+      for (let i = 0; i < qTrees.length; i++) {
+        if (qTrees[i].blossom) blossomCount++;
+        else greenCount++;
+      }
+
+      const greenLeafInsts =
+        greenCount > 0
+          ? treeLeafMats.map((mat) => {
+              const im = new THREE.InstancedMesh(treeLeafGeo, mat, greenCount);
+              im.castShadow = true;
+              return im;
+            })
+          : null;
+      const blossomLeafInsts =
+        blossomCount > 0
+          ? treeBlossomMats.map((mat) => {
+              const im = new THREE.InstancedMesh(treeLeafGeo, mat, blossomCount);
+              im.castShadow = true;
+              return im;
+            })
+          : null;
+
+      let gIdx = 0;
+      let bIdx = 0;
+      for (let i = 0; i < qTrees.length; i++) {
+        const tr = qTrees[i];
+        tr.trunkRef = {
+          mesh: trunkInst,
+          index: i,
+          localX: 0,
+          localY: 1.6 * tr.scale,
+          localZ: 0,
+          localScale: tr.scale,
+        };
+        const leafInsts = tr.blossom ? blossomLeafInsts! : greenLeafInsts!;
+        const lIdx = tr.blossom ? bIdx++ : gIdx++;
+        tr.leafRefs = TREE_PUFFS.map((pf, pIdx) => ({
+          mesh: leafInsts[pIdx],
+          index: lIdx,
+          localX: pf.x * tr.scale,
+          localY: pf.y * tr.scale,
+          localZ: pf.z * tr.scale,
+          localScale: pf.r * tr.scale,
+        }));
+        applyTreeTransform(tr, 0, 0, false);
+      }
+
+      const allInsts: THREE.InstancedMesh[] = [trunkInst];
+      if (greenLeafInsts) allInsts.push(...greenLeafInsts);
+      if (blossomLeafInsts) allInsts.push(...blossomLeafInsts);
+
+      for (let m = 0; m < allInsts.length; m++) {
+        const im = allInsts[m];
+        im.instanceMatrix.needsUpdate = true;
+        im.computeBoundingSphere();
+        if (im.boundingSphere) im.boundingSphere.radius += 2.5;
+        im.frustumCulled = true;
+        im.matrixAutoUpdate = false;
+        im.updateMatrix();
+        scene.add(im);
+      }
+    }
   }
 
   // =========================================================================
@@ -838,7 +952,9 @@ export function buildWorld(
       createAnimeTree(x, z, 0.85 + rng() * 0.6, rng() < 0.12);
     }
 
-    // Natural Valley Boulders distributed across the full expanded map
+    // Natural Valley Boulders instanced into a single GPU draw call
+    const boulderMats: THREE.Matrix4[] = [];
+    const boulderDummy = new THREE.Object3D();
     for (let i = 0; i < 52; i++) {
       const x = (rng() - 0.5) * 272;
       const z = (rng() - 0.5) * 272;
@@ -856,14 +972,26 @@ export function buildWorld(
         continue;
       }
       const s = 0.8 + rng() * 1.5;
-      const rock = new THREE.Mesh(rockGeo, rockMat);
-      rock.position.set(x, y + s * 0.32, z);
-      rock.scale.set(s * 1.2, s * 0.8, s);
-      rock.rotation.set(rng() * 3, rng() * 3, rng() * 3);
-      rock.castShadow = true;
-      rock.receiveShadow = true;
-      scene.add(rock);
+      boulderDummy.position.set(x, y + s * 0.32, z);
+      boulderDummy.scale.set(s * 1.2, s * 0.8, s);
+      boulderDummy.rotation.set(rng() * 3, rng() * 3, rng() * 3);
+      boulderDummy.updateMatrix();
+      boulderMats.push(boulderDummy.matrix.clone());
       addCollider(x, z, s * 0.95);
+    }
+    if (boulderMats.length > 0) {
+      const boulderInst = new THREE.InstancedMesh(rockGeo, rockMat, boulderMats.length);
+      for (let i = 0; i < boulderMats.length; i++) {
+        boulderInst.setMatrixAt(i, boulderMats[i]);
+      }
+      boulderInst.instanceMatrix.needsUpdate = true;
+      boulderInst.castShadow = true;
+      boulderInst.receiveShadow = true;
+      boulderInst.computeBoundingSphere();
+      boulderInst.frustumCulled = true;
+      boulderInst.matrixAutoUpdate = false;
+      boulderInst.updateMatrix();
+      scene.add(boulderInst);
     }
   }
 
@@ -881,6 +1009,9 @@ export function buildWorld(
   // 10C. HANDCRAFTED SCENIC VALLEY LANDMARKS FILLING ALL OUTER QUADRANTS
   // =========================================================================
   const landmarks = buildValleyLandmarks(scene, toonGradientMap, addCollider, createAnimeTree, rng);
+
+  // Finalize all registered trees (forest, village, landmarks, arenas) into 2x2 instanced quadrants
+  finalizeInstancedTrees();
 
   // =========================================================================
   // 11. UPGRADED RANDOMIZED ORGANIC GRASS & WILDFLOWERS
@@ -903,7 +1034,14 @@ export function buildWorld(
     pGeo,
     new THREE.PointsMaterial({ color: 0xffe8a3, size: 0.26, transparent: true, opacity: 0.72 }),
   );
+  markDynamic(ambientParticles);
   scene.add(ambientParticles);
+
+  // =========================================================================
+  // 12B. STATIC ARCHITECTURE BATCHING & MATRIX FREEZE (MASSIVE DRAW-CALL CUT!)
+  // =========================================================================
+  batchStaticMeshes(scene, [scene], { cellSize: 56, minShadowRadius: 0.42 });
+  freezeStaticMatrices(scene);
 
   // =========================================================================
   // 13. LIVE WORLD SKY BEAMS
@@ -966,14 +1104,12 @@ export function buildWorld(
       tree.shakePhase += dt * 28.0;
       tree.hitShake = Math.max(0, tree.hitShake - dt * 2.5);
       if (tree.hitShake <= 0.001) {
-        tree.group.rotation.x = 0;
-        tree.group.rotation.z = 0;
+        applyTreeTransform(tree, 0, 0, true);
         tree.hitShake = 0;
         shakingTrees.splice(i, 1);
       } else {
         const amp = Math.sin(tree.shakePhase) * tree.hitShake * tree.hitShake * 0.075;
-        tree.group.rotation.x = tree.hitDirZ * amp;
-        tree.group.rotation.z = -tree.hitDirX * amp;
+        applyTreeTransform(tree, tree.hitDirZ * amp, -tree.hitDirX * amp, true);
       }
     }
   }

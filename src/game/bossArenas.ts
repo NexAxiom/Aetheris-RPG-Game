@@ -7,6 +7,7 @@ import {
   getTerrainHeight,
   lerp,
 } from './constants';
+import { markDynamic } from './staticBatch';
 
 export interface BossArenaEngagement {
   kurogane: boolean;
@@ -1736,6 +1737,36 @@ export function buildBossArenas(
     );
     goldenFireflies.visible = false;
     scene.add(goldenFireflies);
+  }
+
+  // Mark all animated arena objects dynamic so static arena structures batch safely
+  markDynamic(shrineRuneRing);
+  markDynamic(waterRuneRing);
+  markDynamic(eclipseRuneRing);
+  markDynamic(eclipseBarrierMesh);
+  markDynamic(sakuraPetals);
+  markDynamic(monsoonRain);
+  markDynamic(eclipseMist);
+  markDynamic(goldenFireflies);
+  markDynamic(tidePortalCrystal);
+  markDynamic(eclipseArchRingA);
+  markDynamic(eclipseArchRingB);
+  for (let i = 0; i < shrineFlames.length; i++) {
+    markDynamic(shrineFlames[i].outer);
+    markDynamic(shrineFlames[i].inner);
+  }
+  for (let i = 0; i < shrineBanners.length; i++) {
+    markDynamic(shrineBanners[i].cloth);
+  }
+  for (let i = 0; i < tideWaterfalls.length; i++) {
+    markDynamic(tideWaterfalls[i].stream);
+    markDynamic(tideWaterfalls[i].foam);
+  }
+  for (let i = 0; i < tideFloatingLotuses.length; i++) {
+    markDynamic(tideFloatingLotuses[i].group);
+  }
+  for (let i = 0; i < eclipseFloaters.length; i++) {
+    markDynamic(eclipseFloaters[i].obj);
   }
 
   // =========================================================================

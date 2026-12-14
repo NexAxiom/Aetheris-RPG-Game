@@ -1,14 +1,25 @@
 import * as THREE from 'three';
 import { clamp } from './constants';
+import { acquirePooledLight, releasePooledLight } from './lightPool';
 
 // =========================================================================
 // SHARED GPU DISPOSAL HELPER (Prevents WebGL memory leaks on boss resets)
 // =========================================================================
 export function disposeObject3D(obj: THREE.Object3D | null | undefined) {
   if (!obj) return;
+  if (obj.userData?.pooledLight) {
+    releasePooledLight(obj.userData.pooledLight as THREE.PointLight);
+    obj.userData.pooledLight = null;
+  }
   obj.traverse((child) => {
+    if (child.userData?.pooledLight) {
+      releasePooledLight(child.userData.pooledLight as THREE.PointLight);
+      child.userData.pooledLight = null;
+    }
     if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.Points) {
-      if (child.geometry) child.geometry.dispose();
+      if (child.geometry && !child.geometry.userData?.sharedGeo) {
+        child.geometry.dispose();
+      }
       const mat = child.material;
       if (Array.isArray(mat)) {
         for (let i = 0; i < mat.length; i++) mat[i].dispose();
@@ -158,7 +169,7 @@ export interface EmberPillarVfx {
   ringA: THREE.Mesh;
   ringB: THREE.Mesh;
   rockCrown: THREE.Group;
-  light: THREE.PointLight;
+  light: THREE.PointLight | null;
   baseY: number;
   x: number;
   z: number;
@@ -311,10 +322,12 @@ export function createEmberPillarVfx(x: number, baseY: number, z: number, delay 
   ringB.position.y = 1.8;
   group.add(ringA, ringB);
 
-  // 5. Dynamic molten eruption point light
-  const light = new THREE.PointLight(0xff4d2a, 0, 14, 1.8);
-  light.position.set(0, 2.2, 0);
-  group.add(light);
+  // 5. Dynamic molten eruption point light (pooled — zero shader recompile!)
+  const light = acquirePooledLight(0xff4d2a, 0, 14, 1.8);
+  if (light) {
+    light.position.set(x, baseY + 2.2, z);
+    group.userData.pooledLight = light;
+  }
 
   return {
     group,
@@ -364,7 +377,10 @@ export function updateEmberPillarVfx(pil: EmberPillarVfx, dt: number, elapsed: n
   if (firstRock) {
     (firstRock.material as THREE.MeshStandardMaterial).opacity = fadeAlpha;
   }
-  pil.light.intensity = fadeAlpha * 5.2;
+  if (pil.light) {
+    pil.light.position.set(pil.x, pil.baseY + 2.2, pil.z);
+    pil.light.intensity = fadeAlpha * 5.2;
+  }
 }
 
 // =========================================================================
@@ -629,7 +645,7 @@ export interface WaterGeyserVfx {
   helixGroup: THREE.Group;
   spikesGroup: THREE.Group;
   splashCollar: THREE.Mesh;
-  light: THREE.PointLight;
+  light: THREE.PointLight | null;
   x: number;
   z: number;
   waterY: number;
@@ -809,9 +825,11 @@ export function createWaterGeyserVfx(x: number, waterY: number, z: number, delay
   );
   pillar.add(splashCollar);
 
-  const light = new THREE.PointLight(0x38bdf8, 0, 12, 1.8);
-  light.position.set(0, 2.8, 0);
-  pillar.add(light);
+  const light = acquirePooledLight(0x38bdf8, 0, 12, 1.8);
+  if (light) {
+    light.position.set(x, waterY + 2.8, z);
+    pillar.userData.pooledLight = light;
+  }
 
   return {
     ring,
@@ -866,7 +884,10 @@ export function updateWaterGeyserVfx(g: WaterGeyserVfx, dt: number, elapsed: num
   }
   g.splashCollar.scale.setScalar(0.85 + g.eruptAge * 0.85);
   (g.splashCollar.material as THREE.MeshBasicMaterial).opacity = fadeAlpha * 0.76;
-  g.light.intensity = fadeAlpha * 4.2;
+  if (g.light) {
+    g.light.position.set(g.x, g.waterY + 2.8, g.z);
+    g.light.intensity = fadeAlpha * 4.2;
+  }
 }
 
 // =========================================================================
@@ -1091,7 +1112,7 @@ export interface EclipseBeamVfx {
   outerMat: THREE.ShaderMaterial;
   helixGroup: THREE.Group;
   muzzleRings: THREE.Group;
-  beamLight: THREE.PointLight;
+  beamLight: THREE.PointLight | null;
   sparkTimer: number;
 }
 
@@ -1294,10 +1315,12 @@ export function createEclipseBeamVfx(originX: number, originY: number, originZ: 
   }
   group.add(muzzleRings);
 
-  // 6. Dynamic mid-beam violet-gold light illuminating Eclipse Peak
-  const beamLight = new THREE.PointLight(0xe879f9, 5.5, 18, 1.7);
-  beamLight.position.set(8.5, 0.8, 0);
-  group.add(beamLight);
+  // 6. Dynamic mid-beam violet-gold light illuminating Eclipse Peak (pooled)
+  const beamLight = acquirePooledLight(0xe879f9, 5.5, 18, 1.7);
+  if (beamLight) {
+    beamLight.position.set(originX + 8.5, originY + 0.8, originZ);
+    group.userData.pooledLight = beamLight;
+  }
 
   return {
     group,
@@ -1321,6 +1344,14 @@ export function updateEclipseBeamVfx(beam: EclipseBeamVfx, dt: number, elapsed: 
   beam.muzzleRings.children[1].scale.setScalar(pulse);
   for (let i = 2; i < beam.muzzleRings.children.length; i++) {
     beam.muzzleRings.children[i].rotation.x += dt * (i % 2 === 0 ? 5.5 : -6.8);
+  }
+  if (beam.beamLight) {
+    const ry = beam.group.rotation.y;
+    beam.beamLight.position.set(
+      beam.group.position.x + Math.cos(ry) * 8.5,
+      beam.group.position.y + 0.8,
+      beam.group.position.z - Math.sin(ry) * 8.5,
+    );
   }
 }
 
@@ -1480,7 +1511,7 @@ export interface EclipsePillarVfx {
   ringA: THREE.Mesh;
   ringB: THREE.Mesh;
   shards: THREE.Group;
-  light: THREE.PointLight;
+  light: THREE.PointLight | null;
   x: number;
   z: number;
   floorY: number;
@@ -1630,9 +1661,11 @@ export function createEclipsePillarVfx(tx: number, floorY: number, tz: number, d
   ringB.rotation.x = Math.PI * 0.5;
   pillar.add(ringA, ringB);
 
-  const light = new THREE.PointLight(0xc084fc, 0, 14, 1.8);
-  light.position.set(0, 3.0, 0);
-  pillar.add(light);
+  const light = acquirePooledLight(0xc084fc, 0, 14, 1.8);
+  if (light) {
+    light.position.set(tx, floorY + 3.0, tz);
+    pillar.userData.pooledLight = light;
+  }
 
   return {
     ring,
@@ -1690,5 +1723,62 @@ export function updateEclipsePillarVfx(g: EclipsePillarVfx, dt: number, elapsed:
   g.ringB.scale.setScalar(0.85 + g.eruptAge * 0.95);
   (g.ringB.material as THREE.MeshBasicMaterial).opacity = fadeAlpha * 0.82;
 
-  g.light.intensity = fadeAlpha * 5.0;
+  if (g.light) {
+    g.light.position.set(g.x, g.floorY + 3.0, g.z);
+    g.light.intensity = fadeAlpha * 5.0;
+  }
+}
+
+/**
+ * Compiles all custom boss attack GLSL shaders once during initial load so the
+ * very first boss attack in combat runs at steady 60fps with zero compile hitch.
+ */
+export function prewarmBossAttackShaders(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+): void {
+  const warmGroup = new THREE.Group();
+  warmGroup.position.set(0, -120, 0);
+
+  const teleMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    createTelegraphMaterial('crimson', false),
+  );
+  const ember = createEmberPillarVfx(0, 0, 0, 1);
+  ember.group.visible = true;
+  const sw = createShockwaveVfx(0, 0, 0, 'crimson');
+  const spear = createHydroSpearVfx(new THREE.Vector3(), new THREE.Vector3(0, 0, 1));
+  const geyser = createWaterGeyserVfx(0, 0, 0, 1);
+  geyser.pillar.visible = true;
+  const tidal = createTidalRingVfx(0, 0, 0);
+  const vortex = createWaterVortexVfx(0, 0, 0);
+  const beam = createEclipseBeamVfx(0, 0, 0);
+  const meteor = createEclipseMeteorVfx(0, 0, 0);
+  const eclipsePil = createEclipsePillarVfx(0, 0, 0, 1);
+  eclipsePil.pillar.visible = true;
+
+  warmGroup.add(
+    teleMesh,
+    ember.group,
+    sw.group,
+    spear.group,
+    geyser.ring,
+    geyser.pillar,
+    tidal.group,
+    vortex.group,
+    beam.group,
+    meteor.group,
+    meteor.ring,
+    eclipsePil.ring,
+    eclipsePil.pillar,
+  );
+  warmGroup.traverse((obj) => {
+    obj.frustumCulled = false;
+  });
+
+  scene.add(warmGroup);
+  renderer.compile(scene, camera);
+  scene.remove(warmGroup);
+  disposeObject3D(warmGroup);
 }

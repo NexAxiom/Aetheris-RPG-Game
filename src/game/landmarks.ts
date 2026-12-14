@@ -5,6 +5,7 @@ import {
   createToonMat,
   getTerrainHeight,
 } from './constants';
+import { markDynamic } from './staticBatch';
 
 export interface LandmarksHandles {
   update: (dt: number, elapsed: number) => void;
@@ -873,6 +874,19 @@ export function buildValleyLandmarks(
   placeSignpost(-13.8, 13.5, -0.72);
   placeSignpost(56.5, 29.8, 0.35);
   placeSignpost(2.8, 34.5, -0.2);
+
+  // Mark animated landmark elements dynamic so static masonry/timber merges cleanly
+  markDynamic(neRelicMesh);
+  markDynamic(neRingA);
+  markDynamic(neRingB);
+  markDynamic(watchtowerFlag);
+  markDynamic(campFlameOuter);
+  markDynamic(campFlameInner);
+  for (let i = 0; i < campSparks.length; i++) markDynamic(campSparks[i].mesh);
+  markDynamic(rowboatGroup);
+  markDynamic(druidCrystal);
+  markDynamic(druidRing);
+  markDynamic(wayshrineGem);
 
   // =========================================================================
   // PER-FRAME ZERO-GC ANIMATION UPDATE

@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import { clamp, lerp } from './constants';
+import { acquirePooledLight, releasePooledLight } from './lightPool';
 
 interface BurstParticle {
-  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
   vx: number;
   vy: number;
   vz: number;
   life: number;
   maxLife: number;
+  r: number;
+  g: number;
+  b: number;
 }
 
 interface WaterRipple {
@@ -30,6 +36,7 @@ interface SlashEffect {
   coreMat: THREE.MeshBasicMaterial;
   life: number;
   maxLife: number;
+  baseRadius: number;
   baseYaw: number;
   sweepStart: number;
   sweepEnd: number;
@@ -68,11 +75,16 @@ interface RespawnGlowEffect {
   floorRingBMat: THREE.MeshBasicMaterial;
   auraShell: THREE.Mesh;
   auraShellMat: THREE.MeshBasicMaterial;
-  light: THREE.PointLight;
+  light: THREE.PointLight | null;
+  originX: number;
+  originY: number;
+  originZ: number;
   motes: RespawnMote[];
   life: number;
   maxLife: number;
 }
+
+const MAX_BURST_PARTICLES = 280;
 
 /**
  * Creates a tapered crescent slash ribbon in the local XZ plane centered around +Z (0, 0, +1).
@@ -134,12 +146,61 @@ export class VFXManager {
   hitStopTimer = 0;
 
   private sharedBurstGeo = new THREE.SphereGeometry(0.11, 5, 5);
+  private burstMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+  });
+  private burstInstancedMesh: THREE.InstancedMesh;
+
+  // Cached immutable geometries (zero runtime BufferGeometry creation/disposal on combat hits!)
+  private sharedWaterRippleGeo: THREE.RingGeometry;
+  private sharedClashRingGeo = new THREE.RingGeometry(0.18, 0.36, 24);
+  private sharedSlashOuterGeo = createForwardCrescentGeometry(0.44, 1.0, Math.PI * 0.88, 24);
+  private sharedSlashCoreGeo = createForwardCrescentGeometry(0.8, 1.03, Math.PI * 0.78, 20);
+  private sharedSkillWaveGeo = createForwardCrescentGeometry(1.0, 2.2, Math.PI * 0.84, 22);
+
   private projVec = new THREE.Vector3();
+  private tempColor = new THREE.Color();
+  private tempMat4 = new THREE.Matrix4();
+  private tempPos = new THREE.Vector3();
+  private tempQuat = new THREE.Quaternion();
+  private tempScale = new THREE.Vector3();
+  private viewportW = window.innerWidth;
+  private viewportH = window.innerHeight;
 
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, damageLayer: HTMLElement | null) {
     this.scene = scene;
     this.camera = camera;
     this.damageLayer = damageLayer;
+
+    this.sharedWaterRippleGeo = new THREE.RingGeometry(0.22, 0.34, 20);
+    this.sharedWaterRippleGeo.rotateX(-Math.PI / 2);
+
+    // Single pre-allocated InstancedMesh pool renders all combat burst particles in 1 draw call
+    this.burstInstancedMesh = new THREE.InstancedMesh(
+      this.sharedBurstGeo,
+      this.burstMat,
+      MAX_BURST_PARTICLES,
+    );
+    this.burstInstancedMesh.count = 0;
+    this.burstInstancedMesh.frustumCulled = false;
+    this.burstInstancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Initialize instanceColor buffer once up front
+    const initColor = new THREE.Color(0xffffff);
+    for (let i = 0; i < MAX_BURST_PARTICLES; i++) {
+      this.burstInstancedMesh.setColorAt(i, initColor);
+    }
+    if (this.burstInstancedMesh.instanceColor) {
+      this.burstInstancedMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    }
+    this.scene.add(this.burstInstancedMesh);
+  }
+
+  setViewportSize(w: number, h: number) {
+    this.viewportW = Math.max(1, w);
+    this.viewportH = Math.max(1, h);
   }
 
   triggerShake(amount: number) {
@@ -153,10 +214,8 @@ export class VFXManager {
     this.projVec.project(this.camera);
     if (this.projVec.z > 1.0) return;
 
-    const viewW = this.damageLayer.clientWidth || window.innerWidth;
-    const viewH = this.damageLayer.clientHeight || window.innerHeight;
-    const sx = (this.projVec.x * 0.5 + 0.5) * viewW + (Math.random() - 0.5) * 26;
-    const sy = (-this.projVec.y * 0.5 + 0.5) * viewH + (Math.random() - 0.5) * 16;
+    const sx = (this.projVec.x * 0.5 + 0.5) * this.viewportW + (Math.random() - 0.5) * 26;
+    const sy = (-this.projVec.y * 0.5 + 0.5) * this.viewportH + (Math.random() - 0.5) * 16;
 
     const el = document.createElement('div');
     el.className = `dmg-num ${type}`;
@@ -174,10 +233,8 @@ export class VFXManager {
     this.projVec.project(this.camera);
     if (this.projVec.z > 1.0) return;
 
-    const viewW = this.damageLayer.clientWidth || window.innerWidth;
-    const viewH = this.damageLayer.clientHeight || window.innerHeight;
-    const sx = (this.projVec.x * 0.5 + 0.5) * viewW;
-    const sy = (-this.projVec.y * 0.5 + 0.5) * viewH;
+    const sx = (this.projVec.x * 0.5 + 0.5) * this.viewportW;
+    const sy = (-this.projVec.y * 0.5 + 0.5) * this.viewportH;
 
     const el = document.createElement('div');
     el.className = `dmg-num ${variant}`;
@@ -189,8 +246,6 @@ export class VFXManager {
   }
 
   spawnParryClash(pos: THREE.Vector3, colorHex = 0xfef08a, isGuardBreak = false) {
-    // Camera-facing vertical clash shock ring + spark explosion
-    const ringGeo = new THREE.RingGeometry(0.18, isGuardBreak ? 0.42 : 0.34, 24);
     const ringMat = new THREE.MeshBasicMaterial({
       color: colorHex,
       side: THREE.DoubleSide,
@@ -198,7 +253,7 @@ export class VFXManager {
       opacity: 0.96,
       depthWrite: false,
     });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
+    const ring = new THREE.Mesh(this.sharedClashRingGeo, ringMat);
     ring.position.set(pos.x, pos.y + 1.35, pos.z);
     ring.lookAt(this.camera.position);
     this.scene.add(ring);
@@ -206,37 +261,46 @@ export class VFXManager {
       mesh: ring,
       life: isGuardBreak ? 0.34 : 0.26,
       maxLife: isGuardBreak ? 0.34 : 0.26,
-      maxScale: isGuardBreak ? 5.6 : 4.2,
+      maxScale: isGuardBreak ? 6.0 : 4.2,
     });
 
     // Cross flare spikes (pure white steel clash spark)
-    this.spawnBurst(pos, colorHex, isGuardBreak ? 22 : 16, isGuardBreak ? 3.0 : 2.3);
-    this.spawnBurst(pos, 0xffffff, isGuardBreak ? 14 : 10, isGuardBreak ? 2.4 : 1.8);
+    this.spawnBurst(pos, colorHex, isGuardBreak ? 20 : 14, isGuardBreak ? 3.0 : 2.3);
+    this.spawnBurst(pos, 0xffffff, isGuardBreak ? 12 : 8, isGuardBreak ? 2.4 : 1.8);
   }
 
   spawnBurst(pos: THREE.Vector3, colorHex: number, count = 10, spread = 1.6) {
+    this.tempColor.setHex(colorHex);
+    const cr = this.tempColor.r;
+    const cg = this.tempColor.g;
+    const cb = this.tempColor.b;
+
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 });
-      const m = new THREE.Mesh(this.sharedBurstGeo, mat);
-      m.position.copy(pos);
-      m.position.y += 0.4 + Math.random() * 0.7;
       const angle = Math.random() * Math.PI * 2;
       const speed = 1.5 + Math.random() * spread * 2.8;
-      this.scene.add(m);
-      this.burstParticles.push({
-        mesh: m,
+      const p: BurstParticle = {
+        x: pos.x,
+        y: pos.y + 0.4 + Math.random() * 0.7,
+        z: pos.z,
         vx: Math.cos(angle) * speed,
         vy: 0.8 + Math.random() * 2.2,
         vz: Math.sin(angle) * speed,
         life: 0.34 + Math.random() * 0.22,
         maxLife: 0.54,
-      });
+        r: cr,
+        g: cg,
+        b: cb,
+      };
+      if (this.burstParticles.length >= MAX_BURST_PARTICLES) {
+        // Recycle oldest particle slot in O(1)
+        this.burstParticles[i % MAX_BURST_PARTICLES] = p;
+      } else {
+        this.burstParticles.push(p);
+      }
     }
   }
 
   spawnWaterRipple(x: number, y: number, z: number, maxScale = 2.6) {
-    const geo = new THREE.RingGeometry(0.22, 0.34, 20);
-    geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       color: 0xe0f2fe,
       side: THREE.DoubleSide,
@@ -244,7 +308,7 @@ export class VFXManager {
       opacity: 0.78,
       depthWrite: false,
     });
-    const m = new THREE.Mesh(geo, mat);
+    const m = new THREE.Mesh(this.sharedWaterRippleGeo, mat);
     m.position.set(x, y + 0.04, z);
     this.scene.add(m);
     this.waterRipples.push({ mesh: m, life: 0.55, maxLife: 0.55, maxScale });
@@ -261,7 +325,7 @@ export class VFXManager {
 
   /**
    * Radiant celestial respawn effect: ascending golden-cyan light pillar, expanding plaza rune rings,
-   * rising halo scan ring, luminous hero aura shell, warm point light, and spiralling aether sparkles.
+   * rising halo scan ring, luminous hero aura shell, pooled point light, and spiralling aether sparkles.
    */
   spawnRespawnGlow(pos: THREE.Vector3) {
     const group = new THREE.Group();
@@ -352,23 +416,27 @@ export class VFXManager {
     auraShell.scale.set(0.72, 1.15, 0.72);
     group.add(auraShell);
 
-    // 6. Temporary warm celestial point light illuminating Kael & plaza stones
-    const light = new THREE.PointLight(0xbae6fd, 4.0, 12.0, 1.8);
-    light.position.set(0, 1.5, 0);
-    group.add(light);
+    // 6. Pooled warm celestial point light illuminating Kael & plaza stones (zero shader recompile!)
+    const light = acquirePooledLight(0xbae6fd, 4.0, 12.0, 1.8);
+    if (light) {
+      light.position.set(pos.x, pos.y + 1.5, pos.z);
+    }
 
-    // 7. Spiralling rising aether sparkles
+    // 7. Spiralling rising aether sparkles (share 3 palette materials instead of 24 separate ones)
     const motes: RespawnMote[] = [];
     const palette = [0xfde047, 0x7dd3fc, 0xffffff];
+    const sharedMoteMats = palette.map(
+      (hex) =>
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: 0.95,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+    );
     for (let i = 0; i < 24; i++) {
-      const mMat = new THREE.MeshBasicMaterial({
-        color: palette[i % palette.length],
-        transparent: true,
-        opacity: 0.95,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      const mesh = new THREE.Mesh(this.sharedBurstGeo, mMat);
+      const mesh = new THREE.Mesh(this.sharedBurstGeo, sharedMoteMats[i % sharedMoteMats.length]);
       const angle = (i / 24) * Math.PI * 2 + Math.random() * 0.4;
       const radius = 0.45 + Math.random() * 0.95;
       const baseY = 0.08 + Math.random() * 0.85;
@@ -401,6 +469,9 @@ export class VFXManager {
       auraShell,
       auraShellMat,
       light,
+      originX: pos.x,
+      originY: pos.y,
+      originZ: pos.z,
       motes,
       life: 2.15,
       maxLife: 2.15,
@@ -408,9 +479,7 @@ export class VFXManager {
   }
 
   /**
-   * FIXED forward-facing sword slash arc!
-   * Centered along +Z in local space and oriented to `yaw`, sweeping cleanly across the FRONT
-   * of both the player and bosses (Kurogane & Vaelor).
+   * Forward-facing sword slash arc using cached unit crescent geometries scaled by `radius`.
    */
   spawnSlashArc(
     pos: THREE.Vector3,
@@ -427,7 +496,6 @@ export class VFXManager {
     const forwardZ = Math.cos(yaw);
 
     const group = new THREE.Group();
-    // Place slightly in front of the attacker so the crescent clearly projects forward
     const forwardPush = radius * 0.14;
     group.position.set(
       pos.x + forwardX * forwardPush,
@@ -442,9 +510,8 @@ export class VFXManager {
     group.rotation.y = yaw + sweepStart;
     group.rotation.x = tiltX;
     group.rotation.z = tiltZ;
+    group.scale.setScalar(radius * 0.88);
 
-    // Outer colored energy crescent
-    const outerGeo = createForwardCrescentGeometry(radius * 0.44, radius, Math.PI * 0.88, 24);
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       side: THREE.DoubleSide,
@@ -452,11 +519,9 @@ export class VFXManager {
       opacity: 0.92,
       depthWrite: false,
     });
-    const outerMesh = new THREE.Mesh(outerGeo, mat);
+    const outerMesh = new THREE.Mesh(this.sharedSlashOuterGeo, mat);
     group.add(outerMesh);
 
-    // Bright white-hot leading core edge for crisp anime slash read
-    const coreGeo = createForwardCrescentGeometry(radius * 0.80, radius * 1.03, Math.PI * 0.78, 20);
     const coreMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
@@ -464,8 +529,8 @@ export class VFXManager {
       opacity: 0.88,
       depthWrite: false,
     });
-    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-    coreMesh.position.y = 0.015;
+    const coreMesh = new THREE.Mesh(this.sharedSlashCoreGeo, coreMat);
+    coreMesh.position.y = 0.015 / Math.max(0.5, radius);
     group.add(coreMesh);
 
     this.scene.add(group);
@@ -475,6 +540,7 @@ export class VFXManager {
       coreMat,
       life: duration,
       maxLife: duration,
+      baseRadius: radius,
       baseYaw: yaw,
       sweepStart,
       sweepEnd,
@@ -484,13 +550,12 @@ export class VFXManager {
   }
 
   /**
-   * FIXED forward-facing energy crescent projectile for Player Skill!
+   * Forward-facing energy crescent projectile for Player Skill (cached geometry).
    */
   spawnSkillWave(pos: THREE.Vector3, yaw: number) {
     const forwardX = Math.sin(yaw);
     const forwardZ = Math.cos(yaw);
 
-    const waveGeo = createForwardCrescentGeometry(1.0, 2.2, Math.PI * 0.84, 22);
     const waveMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       side: THREE.DoubleSide,
@@ -498,7 +563,7 @@ export class VFXManager {
       opacity: 0.92,
       depthWrite: false,
     });
-    const waveMesh = new THREE.Mesh(waveGeo, waveMat);
+    const waveMesh = new THREE.Mesh(this.sharedSkillWaveGeo, waveMat);
     waveMesh.position.set(pos.x + forwardX * 0.5, pos.y + 1.2, pos.z + forwardZ * 0.5);
     waveMesh.rotation.order = 'YXZ';
     waveMesh.rotation.y = yaw;
@@ -514,28 +579,48 @@ export class VFXManager {
   }
 
   update(dt: number, onProjectileCheck: (pr: PlayerProjectile) => void) {
+    // 1. Update pooled InstancedMesh burst sparks in 1 draw call
     for (let i = this.burstParticles.length - 1; i >= 0; i--) {
       const p = this.burstParticles[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.scene.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
-        this.burstParticles.splice(i, 1);
+        // O(1) swap-remove
+        const last = this.burstParticles.length - 1;
+        if (i !== last) this.burstParticles[i] = this.burstParticles[last];
+        this.burstParticles.pop();
         continue;
       }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = clamp(p.life / p.maxLife, 0, 1);
-      p.mesh.scale.setScalar(0.5 + (p.life / p.maxLife) * 0.8);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
     }
 
+    const activeSparks = this.burstParticles.length;
+    this.burstInstancedMesh.count = activeSparks;
+    if (activeSparks > 0) {
+      for (let i = 0; i < activeSparks; i++) {
+        const p = this.burstParticles[i];
+        const ratio = clamp(p.life / p.maxLife, 0, 1);
+        const s = 0.25 + ratio * 1.05;
+        this.tempPos.set(p.x, p.y, p.z);
+        this.tempScale.setScalar(s);
+        this.tempMat4.compose(this.tempPos, this.tempQuat, this.tempScale);
+        this.burstInstancedMesh.setMatrixAt(i, this.tempMat4);
+        this.tempColor.setRGB(p.r, p.g, p.b);
+        this.burstInstancedMesh.setColorAt(i, this.tempColor);
+      }
+      this.burstInstancedMesh.instanceMatrix.needsUpdate = true;
+      if (this.burstInstancedMesh.instanceColor) {
+        this.burstInstancedMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // 2. Water ripples (shared geometry)
     for (let i = this.waterRipples.length - 1; i >= 0; i--) {
       const r = this.waterRipples[i];
       r.life -= dt;
       if (r.life <= 0) {
         this.scene.remove(r.mesh);
-        r.mesh.geometry.dispose();
         (r.mesh.material as THREE.Material).dispose();
         this.waterRipples.splice(i, 1);
         continue;
@@ -545,12 +630,12 @@ export class VFXManager {
       (r.mesh.material as THREE.MeshBasicMaterial).opacity = (1.0 - t) * 0.75;
     }
 
+    // 3. Parry clash rings (shared geometry)
     for (let i = this.clashRings.length - 1; i >= 0; i--) {
       const c = this.clashRings[i];
       c.life -= dt;
       if (c.life <= 0) {
         this.scene.remove(c.mesh);
-        c.mesh.geometry.dispose();
         (c.mesh.material as THREE.Material).dispose();
         this.clashRings.splice(i, 1);
         continue;
@@ -562,14 +647,12 @@ export class VFXManager {
       (c.mesh.material as THREE.MeshBasicMaterial).opacity = clamp((1.0 - t) * 0.96, 0, 1);
     }
 
+    // 4. Sword slash arcs (shared unit crescent geometry)
     for (let i = this.slashEffects.length - 1; i >= 0; i--) {
       const s = this.slashEffects[i];
       s.life -= dt;
       if (s.life <= 0) {
         this.scene.remove(s.group);
-        s.group.traverse((obj) => {
-          if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
-        });
         s.mat.dispose();
         s.coreMat.dispose();
         this.slashEffects.splice(i, 1);
@@ -577,11 +660,10 @@ export class VFXManager {
       }
       const progress = clamp(1.0 - s.life / s.maxLife, 0, 1);
       const easeOut = 1.0 - Math.pow(1.0 - progress, 2.2);
-      // Sweep smoothly across the front arc and drift slightly forward
       s.group.rotation.y = s.baseYaw + lerp(s.sweepStart, s.sweepEnd, easeOut);
       s.group.position.x += s.forwardX * dt * 2.2;
       s.group.position.z += s.forwardZ * dt * 2.2;
-      const scale = 0.88 + easeOut * 0.24;
+      const scale = s.baseRadius * (0.88 + easeOut * 0.24);
       s.group.scale.setScalar(scale);
 
       const alpha = clamp(1.0 - Math.pow(progress, 1.5), 0, 1);
@@ -589,6 +671,7 @@ export class VFXManager {
       s.coreMat.opacity = alpha * 0.88;
     }
 
+    // 5. Skill crescent projectiles (shared geometry)
     for (let i = this.activeProjectiles.length - 1; i >= 0; i--) {
       const pr = this.activeProjectiles[i];
       pr.life -= dt;
@@ -598,29 +681,17 @@ export class VFXManager {
       onProjectileCheck(pr);
       if (pr.life <= 0) {
         this.scene.remove(pr.mesh);
-        pr.mesh.geometry.dispose();
         (pr.mesh.material as THREE.Material).dispose();
         this.activeProjectiles.splice(i, 1);
       }
     }
+
+    // 6. Respawn celestial glow pillars (using pooled PointLight)
     for (let i = this.respawnGlows.length - 1; i >= 0; i--) {
       const rg = this.respawnGlows[i];
       rg.life -= dt;
       if (rg.life <= 0) {
-        this.scene.remove(rg.group);
-        rg.outerBeam.geometry.dispose();
-        rg.outerBeamMat.dispose();
-        rg.innerBeam.geometry.dispose();
-        rg.innerBeamMat.dispose();
-        rg.haloRing.geometry.dispose();
-        rg.haloRingMat.dispose();
-        rg.floorRingA.geometry.dispose();
-        rg.floorRingAMat.dispose();
-        rg.floorRingB.geometry.dispose();
-        rg.floorRingBMat.dispose();
-        rg.auraShell.geometry.dispose();
-        rg.auraShellMat.dispose();
-        rg.motes.forEach((m) => (m.mesh.material as THREE.Material).dispose());
+        this.cleanupRespawnGlow(rg);
         this.respawnGlows.splice(i, 1);
         continue;
       }
@@ -653,7 +724,10 @@ export class VFXManager {
       rg.auraShell.scale.set(0.74 * pulse, 1.16 * pulse, 0.74 * pulse);
       rg.auraShellMat.opacity = envelope * 0.36;
 
-      rg.light.intensity = envelope * 4.2;
+      if (rg.light) {
+        rg.light.position.set(rg.originX, rg.originY + 1.5, rg.originZ);
+        rg.light.intensity = envelope * 4.2;
+      }
 
       const elapsedLocal = rg.maxLife - rg.life;
       for (let mIdx = 0; mIdx < rg.motes.length; mIdx++) {
@@ -665,30 +739,75 @@ export class VFXManager {
           m.baseY + elapsedLocal * m.speedY,
           Math.sin(ang) * rad,
         );
-        (m.mesh.material as THREE.MeshBasicMaterial).opacity = envelope * 0.95;
+      }
+      // Update the 3 shared mote materials once
+      for (let mIdx = 0; mIdx < Math.min(3, rg.motes.length); mIdx++) {
+        (rg.motes[mIdx].mesh.material as THREE.MeshBasicMaterial).opacity = envelope * 0.95;
+      }
+    }
+  }
+
+  private cleanupRespawnGlow(rg: RespawnGlowEffect) {
+    this.scene.remove(rg.group);
+    releasePooledLight(rg.light);
+    rg.light = null;
+    rg.outerBeam.geometry.dispose();
+    rg.outerBeamMat.dispose();
+    rg.innerBeam.geometry.dispose();
+    rg.innerBeamMat.dispose();
+    rg.haloRing.geometry.dispose();
+    rg.haloRingMat.dispose();
+    rg.floorRingA.geometry.dispose();
+    rg.floorRingAMat.dispose();
+    rg.floorRingB.geometry.dispose();
+    rg.floorRingBMat.dispose();
+    rg.auraShell.geometry.dispose();
+    rg.auraShellMat.dispose();
+    const disposedMats = new Set<THREE.Material>();
+    for (let i = 0; i < rg.motes.length; i++) {
+      const mat = rg.motes[i].mesh.material as THREE.Material;
+      if (!disposedMats.has(mat)) {
+        disposedMats.add(mat);
+        mat.dispose();
       }
     }
   }
 
   dispose() {
     for (let i = this.respawnGlows.length - 1; i >= 0; i--) {
-      const rg = this.respawnGlows[i];
-      this.scene.remove(rg.group);
-      rg.outerBeam.geometry.dispose();
-      rg.outerBeamMat.dispose();
-      rg.innerBeam.geometry.dispose();
-      rg.innerBeamMat.dispose();
-      rg.haloRing.geometry.dispose();
-      rg.haloRingMat.dispose();
-      rg.floorRingA.geometry.dispose();
-      rg.floorRingAMat.dispose();
-      rg.floorRingB.geometry.dispose();
-      rg.floorRingBMat.dispose();
-      rg.auraShell.geometry.dispose();
-      rg.auraShellMat.dispose();
-      rg.motes.forEach((m) => (m.mesh.material as THREE.Material).dispose());
+      this.cleanupRespawnGlow(this.respawnGlows[i]);
     }
     this.respawnGlows.length = 0;
+    for (let i = 0; i < this.waterRipples.length; i++) {
+      this.scene.remove(this.waterRipples[i].mesh);
+      (this.waterRipples[i].mesh.material as THREE.Material).dispose();
+    }
+    this.waterRipples.length = 0;
+    for (let i = 0; i < this.clashRings.length; i++) {
+      this.scene.remove(this.clashRings[i].mesh);
+      (this.clashRings[i].mesh.material as THREE.Material).dispose();
+    }
+    this.clashRings.length = 0;
+    for (let i = 0; i < this.slashEffects.length; i++) {
+      this.scene.remove(this.slashEffects[i].group);
+      this.slashEffects[i].mat.dispose();
+      this.slashEffects[i].coreMat.dispose();
+    }
+    this.slashEffects.length = 0;
+    for (let i = 0; i < this.activeProjectiles.length; i++) {
+      this.scene.remove(this.activeProjectiles[i].mesh);
+      (this.activeProjectiles[i].mesh.material as THREE.Material).dispose();
+    }
+    this.activeProjectiles.length = 0;
+
+    this.scene.remove(this.burstInstancedMesh);
+    this.burstInstancedMesh.dispose();
+    this.burstMat.dispose();
     this.sharedBurstGeo.dispose();
+    this.sharedWaterRippleGeo.dispose();
+    this.sharedClashRingGeo.dispose();
+    this.sharedSlashOuterGeo.dispose();
+    this.sharedSlashCoreGeo.dispose();
+    this.sharedSkillWaveGeo.dispose();
   }
 }

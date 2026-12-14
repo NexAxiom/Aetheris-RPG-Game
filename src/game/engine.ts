@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AudioEngine } from './audio';
+import { prewarmBossAttackShaders } from './bossAttackVfx';
 import {
   BaseBoss,
   BossContext,
@@ -22,6 +23,7 @@ import {
   updateMizuchi,
   updateVaelor,
 } from './bosses';
+import { disposeLightPool, initLightPool } from './lightPool';
 import {
   ATMOSPHERE,
   CONFIG,
@@ -62,6 +64,8 @@ import {
 import { VFXManager } from './vfx';
 import { VillageNPC } from './village';
 import { buildWorld } from './world';
+
+const SHARD_KEYS = ['ember', 'tide', 'eclipse'] as const;
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -190,6 +194,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     720,
   );
 
+  let vfxRef: VFXManager | null = null;
+
   const syncViewportSize = (force = false) => {
     const { w, h } = getViewportSize();
     const dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, CONFIG.MAX_PIXEL_RATIO);
@@ -201,6 +207,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
+    vfxRef?.setViewportSize(w, h);
   };
 
   const toonGradientMap = createToonGradientMap();
@@ -238,6 +245,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   rimLight.castShadow = false;
   scene.add(rimLight);
   scene.add(rimLight.target);
+
+  // Pre-allocate pooled dynamic PointLights before world/shader compilation so NUM_POINT_LIGHTS never changes
+  initLightPool(scene);
+  const sunShadowTexel = (d * 2) / sunLight.shadow.mapSize.width;
 
   const skyGeo = new THREE.SphereGeometry(540, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
@@ -309,6 +320,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   // =========================================================================
   const world = buildWorld(scene, toonGradientMap, rng);
   const vfx = new VFXManager(scene, camera, document.getElementById('damage-layer'));
+  vfxRef = vfx;
+  vfx.setViewportSize(initSize.w, initSize.h);
 
   const playerStartPos = new THREE.Vector3(0, getWalkableHeight(0, 6.5), 6.5);
   const playerRig = buildAnimeCharacter(scene, toonGradientMap, playerStartPos);
@@ -4512,12 +4525,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     world.mountainMatFar.color.copy(_baseMF);
 
     const sunDir = skyMat.uniforms.uSunDir.value;
+    const snappedSunX = Math.round(player.pos.x / sunShadowTexel) * sunShadowTexel;
+    const snappedSunY = Math.round(player.pos.y / sunShadowTexel) * sunShadowTexel;
+    const snappedSunZ = Math.round(player.pos.z / sunShadowTexel) * sunShadowTexel;
     sunLight.position.set(
-      player.pos.x + sunDir.x * 52,
-      player.pos.y + sunDir.y * 52,
-      player.pos.z + sunDir.z * 52,
+      snappedSunX + sunDir.x * 52,
+      snappedSunY + sunDir.y * 52,
+      snappedSunZ + sunDir.z * 52,
     );
-    sunLight.target.position.copy(player.pos);
+    sunLight.target.position.set(snappedSunX, snappedSunY, snappedSunZ);
 
     // Position cool sky rim-light opposite the sun for anime rim highlights
     rimLight.color.copy(_baseHS);
@@ -4576,7 +4592,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       sealOvercharge || storyState.worldRestored ? 0xfef08a : 0xe0f2fe,
     );
 
-    (['ember', 'tide', 'eclipse'] as const).forEach((k) => {
+    const shardKeys = SHARD_KEYS;
+    for (let si = 0; si < shardKeys.length; si++) {
+      const k = shardKeys[si];
       const sm = world.monolithShardMeshes[k];
       const a = sm.userData.baseAngle + elapsed * (sealOvercharge ? 5.2 : 1.35);
       const orbitR = sealOvercharge ? 2.0 : 2.55;
@@ -4590,7 +4608,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         mat.color.setHex(0x475569);
         mat.opacity = 0.35;
       }
-    });
+    }
 
     const crystalMat = world.monolithCrystalMesh.material as THREE.MeshPhysicalMaterial;
     if (sealOvercharge) {
@@ -4643,8 +4661,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
     }
 
-    // Gentle drift for Sakura Petals
-    {
+    // Gentle drift for Sakura Petals (only upload GPU buffer when player is near Ember Shrine)
+    if (Math.hypot(player.pos.x - SHRINE_ARENA.x, player.pos.z - SHRINE_ARENA.z) < 76) {
       const pAttr = world.sakuraPetals.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pAttr.count; i++) {
         let y = pAttr.getY(i) - dt * 1.1;
@@ -4658,8 +4676,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       pAttr.needsUpdate = true;
     }
 
-    // Falling Monsoon Rain during Mizuchi Phase 2
-    if (world.monsoonRain.visible) {
+    // Falling Monsoon Rain during Mizuchi Phase 2 (distance-gated to Water Sanctum)
+    if (
+      world.monsoonRain.visible &&
+      Math.hypot(player.pos.x - WATER_ARENA.x, player.pos.z - WATER_ARENA.z) < 82
+    ) {
       const rAttr = world.monsoonRain.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < rAttr.count; i++) {
         let y = rAttr.getY(i) - dt * 16.0;
@@ -4719,7 +4740,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   }
 
   if (!isSoftwareGl) {
-    renderer.compile(scene, camera);
+    prewarmBossAttackShaders(renderer, scene, camera);
   }
 
   // =========================================================================
@@ -4758,10 +4779,18 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     else frameId = requestAnimationFrame(tick);
   }
 
+  const onProjectileHit = (pr: { mesh: THREE.Mesh; hitBoss: boolean }) => {
+    const active = getActiveBoss();
+    if (!pr.hitBoss && active) {
+      if (Math.hypot(pr.mesh.position.x - active.pos.x, pr.mesh.position.z - active.pos.z) < 2.9) {
+        pr.hitBoss = true;
+        damageBoss(active, liveStats.skillDamage, true);
+      }
+    }
+  };
+
   function tick() {
     if (disposed) return;
-    // Zero-cost per-frame viewport check guarantees 100% fullscreen coverage on all mobile browsers
-    syncViewportSize();
     const rawDt = Math.min(clock.getDelta(), 0.05);
     const elapsed = clock.elapsedTime;
 
@@ -4777,16 +4806,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       scheduleNext();
       return;
     }
-
-    const onProjectileHit = (pr: { mesh: THREE.Mesh; hitBoss: boolean }) => {
-      const active = getActiveBoss();
-      if (!pr.hitBoss && active) {
-        if (Math.hypot(pr.mesh.position.x - active.pos.x, pr.mesh.position.z - active.pos.z) < 2.9) {
-          pr.hitBoss = true;
-          damageBoss(active, liveStats.skillDamage, true);
-        }
-      }
-    };
 
     if (storyState.endingMode === 'SLOWMO') {
       storyState.endingTimer -= rawDt;
@@ -5099,6 +5118,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     cleanups.forEach((fn) => fn());
     audio.dispose();
     vfx.dispose();
+    disposeLightPool();
     toonGradientMap.dispose();
     renderer.dispose();
   };

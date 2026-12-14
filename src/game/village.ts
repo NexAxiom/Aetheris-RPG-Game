@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VILLAGE_ZONE, createToonMat, getTerrainHeight } from './constants';
+import { markDynamic } from './staticBatch';
 
 export interface VillageStorySnapshot {
   shards: { ember: boolean; tide: boolean; eclipse: boolean };
@@ -1750,18 +1751,37 @@ export function buildSolaceHavenVillage(
     }),
   ];
 
+  // Mark all animated village elements dynamic so static batcher merges everything else safely
+  markDynamic(healCrystal);
+  markDynamic(healRing);
+  markDynamic(shrineHaloGround);
+  markDynamic(windmillRotor);
+  markDynamic(tavernSignPivot);
+  markDynamic(healingMotes);
+  markDynamic(emberBed);
+  markDynamic(forgeSparks);
+  for (let i = 0; i < smokePuffs.length; i++) markDynamic(smokePuffs[i].mesh);
+  for (let i = 0; i < lanternOrbs.length; i++) markDynamic(lanternOrbs[i]);
+  for (let i = 0; i < npcs.length; i++) markDynamic(npcs[i].group);
+
   // =========================================================================
-  // 10. PER-FRAME VILLAGE AMBIENT ANIMATION UPDATE
+  // 10. PER-FRAME VILLAGE AMBIENT ANIMATION UPDATE (Distance-gated for CPU!)
   // =========================================================================
   const update = (dt: number, elapsed: number, playerPos: THREE.Vector3) => {
+    const vdx = playerPos.x - cx;
+    const vdz = playerPos.z - cz;
+    const distSq = vdx * vdx + vdz * vdz;
+    // Windmill is tall & visible from afar; keep it turning up to 165m, gate interior particles to 92m
+    if (distSq < 165 * 165) {
+      windmillRotor.rotation.z = -elapsed * 0.52;
+    }
+    if (distSq > 92 * 92) return;
+
     // Animate Healing Shrine crystal & halo
     healCrystal.rotation.y = elapsed * 1.45;
     healCrystal.position.y = 2.6 + Math.sin(elapsed * 2.4) * 0.14;
     healRing.rotation.z = elapsed * 1.6;
     shrineHaloGround.rotation.z = elapsed * 0.35;
-
-    // Spin the Solace Windmill sails smoothly in the valley breeze!
-    windmillRotor.rotation.z = -elapsed * 0.52;
 
     // Gently sway the Inn's wrought-iron tavern sign
     tavernSignPivot.rotation.z = Math.sin(elapsed * 2.1) * 0.085;
