@@ -8,6 +8,7 @@ import {
   SHRINE_ARENA,
   VILLAGE_ZONE,
   WATER_ARENA,
+  WATERFALL_ZONE,
   clamp,
   createToonMat,
   getPathFactor,
@@ -22,6 +23,8 @@ import { BossArenaEngagement, buildBossArenas } from './bossArenas';
 import { buildValleyLandmarks } from './landmarks';
 import { VillageHandles, buildSolaceHavenVillage } from './village';
 import { batchStaticMeshes, freezeStaticMatrices, markDynamic } from './staticBatch';
+import { createRealisticTerrainMaterial } from './terrainMaterial';
+import { buildWaterfallSanctuary } from './waterfallSanctuary';
 
 export interface Collider {
   x: number;
@@ -82,6 +85,14 @@ export interface WorldHandles {
   mountainMatFar: THREE.MeshLambertMaterial;
   village: VillageHandles;
   updateLandmarks: (dt: number, elapsed: number) => void;
+  updateWaterfall: (
+    dt: number,
+    elapsed: number,
+    playerPos: THREE.Vector3,
+    skyColor: THREE.Color,
+    sunColor: THREE.Color,
+    sunDir: THREE.Vector3,
+  ) => void;
   updateBossArenas: (dt: number, elapsed: number, engaged: BossArenaEngagement) => void;
   triggerTreeHit: (tree: WorldTree, dirX: number, dirZ: number) => void;
   updateTrees: (dt: number) => void;
@@ -203,6 +214,7 @@ export function buildWorld(
   scene: THREE.Scene,
   toonGradientMap: THREE.DataTexture,
   rng: () => number,
+  maxAnisotropy = 8,
 ): WorldHandles {
   const colliders: Collider[] = [];
   const trees: WorldTree[] = [];
@@ -228,6 +240,7 @@ export function buildWorld(
     heightMax: number,
     segments: number,
     mat: THREE.MeshLambertMaterial,
+    phaseOffset = 0,
   ) {
     const geo = new THREE.CylinderGeometry(radiusMin, radiusMax, 1, segments, 1, true);
     const pos = geo.attributes.position;
@@ -236,15 +249,16 @@ export function buildWorld(
       if (y > 0) {
         const x = pos.getX(i);
         const z = pos.getZ(i);
-        const angle = Math.atan2(z, x);
-        const ridge =
-          Math.sin(angle * 7 + 0.5) * 0.45 +
-          Math.sin(angle * 13 - 1.2) * 0.3 +
-          Math.cos(angle * 23 + 2.1) * 0.18 +
-          Math.sin(angle * 37) * 0.08;
-        pos.setY(i, lerp(heightMin, heightMax, clamp(ridge * 0.5 + 0.5, 0, 1)));
+        const angle = Math.atan2(z, x) + phaseOffset;
+        // Sharp alpine ridge peaks using folded absolute-sine harmonics
+        const peakA = 1.0 - Math.abs(Math.sin(angle * 6.0 + 0.4));
+        const peakB = 1.0 - Math.abs(Math.sin(angle * 11.0 - 1.3));
+        const peakC = Math.cos(angle * 21.0 + 2.0) * 0.5 + 0.5;
+        const peakD = Math.sin(angle * 35.0 - 0.7) * 0.5 + 0.5;
+        const ridge = peakA * 0.44 + peakB * 0.3 + peakC * 0.16 + peakD * 0.1;
+        pos.setY(i, lerp(heightMin, heightMax, clamp(ridge, 0, 1)));
       } else {
-        pos.setY(i, -12);
+        pos.setY(i, -16);
       }
     }
     geo.computeVertexNormals();
@@ -252,11 +266,11 @@ export function buildWorld(
     scene.add(new THREE.Mesh(geo, mat));
   }
 
-  createRidgeRing(225, 270, 26, 62, 96, mountainMatNear);
-  createRidgeRing(285, 345, 45, 98, 96, mountainMatFar);
+  createRidgeRing(194, 255, 22, 68, 128, mountainMatNear, 0.0);
+  createRidgeRing(265, 340, 44, 106, 128, mountainMatFar, 0.75);
 
   // =========================================================================
-  // 2. HYBRID TERRAIN (320x320)
+  // 2. HYBRID REALISTIC PBR TERRAIN (320x320, MULTI-SCALE TURF/EARTH/CLIFF/WET)
   // =========================================================================
   {
     const geo = new THREE.PlaneGeometry(
@@ -269,17 +283,23 @@ export function buildWorld(
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
+    // Per-vertex biome shader mask: x=path, y=rockSlope, z=stonePlaza, w=wetShore
+    const terrainMasks = new Float32Array(pos.count * 4);
 
-    const cMeadow1 = new THREE.Color(0x52a83c);
-    const cMeadow2 = new THREE.Color(0x6ec246);
-    const cMeadowDeep = new THREE.Color(0x3a8532);
-    const cForestFloor = new THREE.Color(0x286631);
-    const cPath = new THREE.Color(0xbd9862);
-    const cRock = new THREE.Color(0x6f7c8a);
-    const cPlazaStone = new THREE.Color(0xaab6c6);
-    const cArenaStone = new THREE.Color(0x828ea0);
-    const cSanctumBed = new THREE.Color(0x2f8f99);
-    const cEclipseSlate = new THREE.Color(0x35254d);
+    const cMeadow1 = new THREE.Color(0x499d34);
+    const cMeadow2 = new THREE.Color(0x6bb83e);
+    const cMeadowDeep = new THREE.Color(0x317529);
+    const cForestFloor = new THREE.Color(0x245929);
+    const cWaterfallMoss = new THREE.Color(0x1f7652);
+    const cWaterfallBed = new THREE.Color(0x1c6975);
+    const cPath = new THREE.Color(0xb2894f);
+    const cPathWarm = new THREE.Color(0x946d3d);
+    const cLakeSand = new THREE.Color(0x988964);
+    const cRock = new THREE.Color(0x616e7c);
+    const cPlazaStone = new THREE.Color(0x929fb0);
+    const cArenaStone = new THREE.Color(0x738092);
+    const cSanctumBed = new THREE.Color(0x298591);
+    const cEclipseSlate = new THREE.Color(0x33234a);
     const tempCol = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -292,30 +312,58 @@ export function buildWorld(
       const pathF = getPathFactor(x, z);
       const n1 = valueNoise2D(x * 0.055, z * 0.055);
       const n2 = valueNoise2D(x * 0.025 + 17, z * 0.025 - 9);
+      const n3 = valueNoise2D(x * 0.13 - 23, z * 0.13 + 31);
 
-      tempCol.copy(cMeadow1).lerp(cMeadow2, n1 * 0.75).lerp(cMeadowDeep, n2 * 0.35);
+      tempCol.copy(cMeadow1).lerp(cMeadow2, n1 * 0.72).lerp(cMeadowDeep, n2 * 0.38);
 
       const distForest = Math.hypot(x + 55, z + 35);
       tempCol.lerp(cForestFloor, (1.0 - smoothstep(16, 42, distForest)) * 0.72);
 
-      tempCol.lerp(cPath, pathF * 0.88);
-      tempCol.lerp(cPlazaStone, (1.0 - smoothstep(10.5, 13.5, Math.hypot(x, z))) * 0.78);
-      tempCol.lerp(
-        cArenaStone,
-        (1.0 - smoothstep(22.0, 26.5, Math.hypot(x - SHRINE_ARENA.x, z - SHRINE_ARENA.z))) * 0.85,
-      );
+      // Natural sandy pebble shore transition around Crystal Lake
+      const lakeShore = 1.0 - smoothstep(CONFIG.LAKE_WATER_Y - 0.3, CONFIG.LAKE_WATER_Y + 0.95, y);
+      const isNearLake = Math.hypot(x - 35, z - 30) < 34 ? 1.0 : 0.0;
+      const lakeWet = lakeShore * isNearLake;
+      if (lakeWet > 0.01) {
+        tempCol.lerp(cLakeSand, lakeWet * 0.72);
+      }
+
+      // Rich emerald mossy ground & teal pool bed inside the Waterfall Sanctuary
+      const distWfPool = Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ);
+      const wfSanctuaryMask = 1.0 - smoothstep(WATERFALL_ZONE.poolRadius + 2.0, WATERFALL_ZONE.sanctuaryRadius + 4.0, distWfPool);
+      const wfBedMask = 1.0 - smoothstep(WATERFALL_ZONE.poolRadius * 0.72, WATERFALL_ZONE.poolRadius + 2.8, distWfPool);
+      if (wfSanctuaryMask > 0.01) {
+        tempCol.lerp(cWaterfallMoss, wfSanctuaryMask * 0.74);
+      }
+      if (wfBedMask > 0.01) {
+        tempCol.lerp(cWaterfallBed, wfBedMask * 0.85);
+      }
+
+      // Packed dirt trails with subtle organic earth mottling
+      if (pathF > 0.01) {
+        tempCol.lerp(n3 > 0.5 ? cPath : cPathWarm, pathF * 0.88);
+      }
+
+      const plazaMask = 1.0 - smoothstep(10.5, 13.5, Math.hypot(x, z));
+      tempCol.lerp(cPlazaStone, plazaMask * 0.78);
+
+      const shrineMask = 1.0 - smoothstep(22.0, 26.5, Math.hypot(x - SHRINE_ARENA.x, z - SHRINE_ARENA.z));
+      tempCol.lerp(cArenaStone, shrineMask * 0.85);
 
       const distWater = Math.hypot(x - WATER_ARENA.x, z - WATER_ARENA.z);
-      tempCol.lerp(cSanctumBed, (1.0 - smoothstep(22.0, 29.0, distWater)) * 0.85);
+      const sanctumMask = 1.0 - smoothstep(22.0, 29.0, distWater);
+      tempCol.lerp(cSanctumBed, sanctumMask * 0.85);
 
       const distEclipse = Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z);
-      tempCol.lerp(cEclipseSlate, (1.0 - smoothstep(22.0, 28.5, distEclipse)) * 0.9);
+      const eclipseMask = 1.0 - smoothstep(22.0, 28.5, distEclipse);
+      tempCol.lerp(cEclipseSlate, eclipseMask * 0.9);
 
       const distVillage = Math.hypot(x - VILLAGE_ZONE.x, z - VILLAGE_ZONE.z);
+      const villageSquareMask = 1.0 - smoothstep(13.5, 19.0, distVillage);
       tempCol.lerp(cPath, (1.0 - smoothstep(16.0, 38.0, distVillage)) * 0.38);
 
       const distNeRuins = Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z);
-      tempCol.lerp(cArenaStone, (1.0 - smoothstep(9.0, 16.0, distNeRuins)) * 0.55);
+      const neRuinsMask = 1.0 - smoothstep(9.0, 16.0, distNeRuins);
+      tempCol.lerp(cArenaStone, neRuinsMask * 0.55);
 
       const distEastCamp = Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z);
       tempCol.lerp(cPath, (1.0 - smoothstep(7.0, 14.5, distEastCamp)) * 0.52);
@@ -323,22 +371,46 @@ export function buildWorld(
       const distWestStones = Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z);
       tempCol.lerp(cForestFloor, (1.0 - smoothstep(9.5, 17.5, distWestStones)) * 0.62);
 
-      if (slope > 0.42) {
-        tempCol.lerp(cRock, smoothstep(0.42, 0.85, slope) * 0.9);
+      const distSwWell = Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z);
+      tempCol.lerp(cPath, (1.0 - smoothstep(6.5, 13.0, distSwWell)) * 0.42);
+
+      const slopeRockMask = slope > 0.34 ? smoothstep(0.34, 0.78, slope) : 0.0;
+      const borderEdge = Math.max(Math.abs(x), Math.abs(z));
+      const borderFoothill = smoothstep(128, 152, borderEdge);
+      const borderAlpineRock = borderFoothill * smoothstep(5.5, 16.5, y);
+      const finalRockMask = Math.max(slopeRockMask, borderAlpineRock * 0.88);
+
+      if (borderFoothill > 0.01) {
+        // Deeper pine-moss alpine foothills along outer mountain perimeter
+        tempCol.lerp(cForestFloor, borderFoothill * 0.52);
+      }
+      if (finalRockMask > 0.01) {
+        tempCol.lerp(cRock, finalRockMask * 0.92);
       }
 
       colors[i * 3] = tempCol.r;
       colors[i * 3 + 1] = tempCol.g;
       colors[i * 3 + 2] = tempCol.b;
+
+      const stoneMask = Math.max(plazaMask, shrineMask, eclipseMask * 0.85, villageSquareMask * 0.7, neRuinsMask * 0.65);
+      const wfShoreWet =
+        distWfPool < WATERFALL_ZONE.poolRadius + 4.0
+          ? 1.0 - smoothstep(WATERFALL_ZONE.waterY - 0.2, WATERFALL_ZONE.waterY + 1.05, y)
+          : 0.0;
+      const wetMask = Math.max(lakeWet, sanctumMask * 0.9, wfShoreWet);
+
+      terrainMasks[i * 4] = pathF;
+      terrainMasks[i * 4 + 1] = finalRockMask;
+      terrainMasks[i * 4 + 2] = stoneMask;
+      terrainMasks[i * 4 + 3] = wetMask;
     }
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aTerrainMask', new THREE.BufferAttribute(terrainMasks, 4));
     geo.computeVertexNormals();
 
-    const mesh = new THREE.Mesh(
-      geo,
-      new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradientMap }),
-    );
+    const { material: terrainMat } = createRealisticTerrainMaterial(maxAnisotropy);
+    const mesh = new THREE.Mesh(geo, terrainMat);
     mesh.receiveShadow = true;
     scene.add(mesh);
   }
@@ -870,10 +942,16 @@ export function buildWorld(
     const rockMat = toonMat(0x7b8794);
 
     const isInsideAnyLandmark = (x: number, z: number, pad = 2.0) =>
+      Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < WATERFALL_ZONE.sanctuaryRadius + pad ||
       Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z) < LANDMARK_ZONES.neRuins.radius + pad ||
       Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z) < LANDMARK_ZONES.eastCamp.radius + pad ||
       Math.hypot(x - LANDMARK_ZONES.southGlade.x, z - LANDMARK_ZONES.southGlade.z) < LANDMARK_ZONES.southGlade.radius + pad ||
-      Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < LANDMARK_ZONES.westStones.radius + pad;
+      Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < LANDMARK_ZONES.westStones.radius + pad ||
+      Math.hypot(x - LANDMARK_ZONES.neHighlandArch.x, z - LANDMARK_ZONES.neHighlandArch.z) < LANDMARK_ZONES.neHighlandArch.radius + pad ||
+      Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z) < LANDMARK_ZONES.nwTimberMill.radius + pad ||
+      Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < LANDMARK_ZONES.swOrchardWell.radius + pad ||
+      Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < LANDMARK_ZONES.eastCrystalCavern.radius + pad ||
+      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < LANDMARK_ZONES.southWaystone.radius + pad;
 
     // Expanded Whispering Forest density
     for (let i = 0; i < 48; i++) {
@@ -1010,6 +1088,138 @@ export function buildWorld(
   // =========================================================================
   const landmarks = buildValleyLandmarks(scene, toonGradientMap, addCollider, createAnimeTree, rng);
 
+  // =========================================================================
+  // 10D. EMERALD CASCADE 3D WATERFALL SANCTUARY & EXCLUSIVE EXOTIC FLORA
+  // =========================================================================
+  const waterfallSanctuary = buildWaterfallSanctuary(
+    scene,
+    toonGradientMap,
+    addCollider,
+    createWaterShaderMat,
+    rng,
+  );
+
+  // =========================================================================
+  // 10E. NATURAL PERIMETER CLIFF CRAGS & ALPINE PINE BORDER
+  // Breaks up the distant horizon silhouette into organic rocky mountain spurs
+  // while framing the ±144 playable valley frontier naturally (static-batched).
+  // =========================================================================
+  {
+    const cragMatDark = toonMat(0x525e6c);
+    const cragMatMid = toonMat(0x647282);
+    const cragMossCapMat = toonMat(0x2e643a);
+    const alpineTrunkMat = toonMat(0x5b3d28);
+    const alpinePineDeepMat = toonMat(0x1f5531);
+    const alpinePineMidMat = toonMat(0x2a6c3c);
+
+    const cragGeoA = new THREE.DodecahedronGeometry(1.0, 0);
+    const cragGeoB = new THREE.ConeGeometry(1.0, 2.2, 6);
+    const pineTrunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 2.2, 6);
+    const pineTierLowGeo = new THREE.ConeGeometry(2.1, 3.6, 7);
+    const pineTierMidGeo = new THREE.ConeGeometry(1.62, 3.1, 7);
+    const pineTierTopGeo = new THREE.ConeGeometry(1.08, 2.6, 6);
+
+    const addBorderCrag = (bx: number, bz: number, scaleXZ: number, scaleY: number, isSpire: boolean) => {
+      // Keep the Emerald Waterfall cliff face open & unobstructed
+      if (Math.hypot(bx - WATERFALL_ZONE.cliffX, bz - WATERFALL_ZONE.cliffZ) < 17.5) return;
+      const by = getTerrainHeight(bx, bz);
+      const mesh = new THREE.Mesh(
+        isSpire ? cragGeoB : cragGeoA,
+        rng() > 0.45 ? cragMatMid : cragMatDark,
+      );
+      mesh.scale.set(
+        scaleXZ * (0.85 + rng() * 0.4),
+        scaleY,
+        scaleXZ * (0.85 + rng() * 0.4),
+      );
+      mesh.position.set(bx, by + (isSpire ? scaleY * 0.42 : scaleY * 0.28) - 1.4, bz);
+      mesh.rotation.set((rng() - 0.5) * 0.28, rng() * Math.PI * 2, (rng() - 0.5) * 0.28);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+
+      // Occasional mossy granite shoulder boulder beside larger spires
+      if (rng() > 0.52) {
+        const cap = new THREE.Mesh(cragGeoA, rng() > 0.5 ? cragMossCapMat : cragMatDark);
+        const capS = scaleXZ * (0.48 + rng() * 0.28);
+        cap.scale.set(capS * 1.15, capS * 0.7, capS);
+        cap.position.set(
+          bx + (rng() - 0.5) * scaleXZ * 1.2,
+          by + capS * 0.25 - 0.6,
+          bz + (rng() - 0.5) * scaleXZ * 1.2,
+        );
+        cap.rotation.set(rng() * 0.5, rng() * Math.PI * 2, rng() * 0.5);
+        scene.add(cap);
+      }
+    };
+
+    const addAlpinePine = (px: number, pz: number, s: number) => {
+      if (Math.hypot(px - WATERFALL_ZONE.poolX, pz - WATERFALL_ZONE.poolZ) < 28.0) return;
+      const py = getTerrainHeight(px, pz);
+      const g = new THREE.Group();
+      g.position.set(px, py - 0.35, pz);
+      g.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
+      g.scale.setScalar(s);
+
+      const trunk = new THREE.Mesh(pineTrunkGeo, alpineTrunkMat);
+      trunk.position.y = 1.05;
+      g.add(trunk);
+
+      const leafMat = rng() > 0.48 ? alpinePineDeepMat : alpinePineMidMat;
+      const t1 = new THREE.Mesh(pineTierLowGeo, leafMat);
+      t1.position.y = 3.1;
+      g.add(t1);
+
+      const t2 = new THREE.Mesh(pineTierMidGeo, leafMat);
+      t2.position.y = 5.0;
+      t2.rotation.y = 0.45;
+      g.add(t2);
+
+      const t3 = new THREE.Mesh(pineTierTopGeo, alpinePineMidMat);
+      t3.position.y = 6.75;
+      t3.rotation.y = 0.9;
+      g.add(t3);
+
+      scene.add(g);
+    };
+
+    // Walk all 4 perimeter edges with irregular spacing, varied crags, and alpine pines
+    const sides: Array<{ axis: 'x' | 'z'; sign: 1 | -1 }> = [
+      { axis: 'z', sign: -1 },
+      { axis: 'z', sign: 1 },
+      { axis: 'x', sign: -1 },
+      { axis: 'x', sign: 1 },
+    ];
+
+    for (const side of sides) {
+      // Sculpted rocky cliff buttresses & crag spires along 146..158
+      for (let t = -152; t <= 152; t += 14.5) {
+        const along = clamp(t + (rng() - 0.5) * 8.0, -157, 157);
+        const depth = 146.5 + rng() * 11.5;
+        const bx = side.axis === 'x' ? side.sign * depth : along;
+        const bz = side.axis === 'z' ? side.sign * depth : along;
+        const isSpire = rng() > 0.42;
+        const sXZ = 3.8 + rng() * 4.8;
+        const sY = isSpire ? 5.5 + rng() * 8.5 : 3.2 + rng() * 5.2;
+        addBorderCrag(bx, bz, sXZ, sY, isSpire);
+      }
+
+      // Layered foothill alpine pines softening the border transition (139..154)
+      for (let t = -148; t <= 148; t += 12.2) {
+        const along = clamp(t + (rng() - 0.5) * 7.5, -154, 154);
+        const depth = 139.5 + rng() * 14.5;
+        const px = side.axis === 'x' ? side.sign * depth : along;
+        const pz = side.axis === 'z' ? side.sign * depth : along;
+        // Avoid placing pines inside distant landmarks near the edges
+        if (Math.hypot(px - LANDMARK_ZONES.eastCrystalCavern.x, pz - LANDMARK_ZONES.eastCrystalCavern.z) < 16) continue;
+        if (Math.hypot(px - LANDMARK_ZONES.swOrchardWell.x, pz - LANDMARK_ZONES.swOrchardWell.z) < 16) continue;
+        if (Math.hypot(px - LANDMARK_ZONES.nwTimberMill.x, pz - LANDMARK_ZONES.nwTimberMill.z) < 16) continue;
+        if (Math.hypot(px - LANDMARK_ZONES.neHighlandArch.x, pz - LANDMARK_ZONES.neHighlandArch.z) < 16) continue;
+        addAlpinePine(px, pz, 0.85 + rng() * 0.72);
+      }
+    }
+  }
+
   // Finalize all registered trees (forest, village, landmarks, arenas) into 2x2 instanced quadrants
   finalizeInstancedTrees();
 
@@ -1142,6 +1352,7 @@ export function buildWorld(
     mountainMatFar,
     village,
     updateLandmarks: landmarks.update,
+    updateWaterfall: waterfallSanctuary.update,
     updateBossArenas: bossArenas.update,
     triggerTreeHit,
     updateTrees,

@@ -6,6 +6,7 @@ import {
   SHRINE_ARENA,
   VILLAGE_ZONE,
   WATER_ARENA,
+  WATERFALL_ZONE,
   getPathFactor,
   getTerrainHeight,
   getTerrainNormal,
@@ -253,10 +254,16 @@ export function buildInstancedFoliage(
       Math.hypot(x - WATER_ARENA.x, z - WATER_ARENA.z) < 27.5 ||
       Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z) < 27.5 ||
       Math.hypot(x - VILLAGE_ZONE.x, z - VILLAGE_ZONE.z) < VILLAGE_ZONE.radius + 1.5 ||
+      Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < WATERFALL_ZONE.poolRadius + 4.5 ||
       Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z) < 11.5 ||
       Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z) < 11.5 ||
       Math.hypot(x - LANDMARK_ZONES.southGlade.x, z - LANDMARK_ZONES.southGlade.z) < 8.5 ||
       Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < 10.5 ||
+      Math.hypot(x - LANDMARK_ZONES.neHighlandArch.x, z - LANDMARK_ZONES.neHighlandArch.z) < 8.5 ||
+      Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z) < 9.0 ||
+      Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < 9.0 ||
+      Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < 8.0 ||
+      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < 7.5 ||
       getPathFactor(x, z) > 0.32 ||
       getTerrainSlope(x, z) > 0.65
     ) {
@@ -359,10 +366,16 @@ export function buildInstancedFoliage(
       Math.hypot(x - WATER_ARENA.x, z - WATER_ARENA.z) < 28 ||
       Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z) < 28 ||
       Math.hypot(x - VILLAGE_ZONE.x, z - VILLAGE_ZONE.z) < VILLAGE_ZONE.radius + 1.5 ||
+      Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < WATERFALL_ZONE.poolRadius + 6.5 ||
       Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z) < 11.5 ||
       Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z) < 11.5 ||
       Math.hypot(x - LANDMARK_ZONES.southGlade.x, z - LANDMARK_ZONES.southGlade.z) < 8.5 ||
       Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < 10.5 ||
+      Math.hypot(x - LANDMARK_ZONES.neHighlandArch.x, z - LANDMARK_ZONES.neHighlandArch.z) < 8.5 ||
+      Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z) < 9.0 ||
+      Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < 9.0 ||
+      Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < 8.0 ||
+      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < 7.5 ||
       getPathFactor(x, z) > 0.3
     ) {
       continue;

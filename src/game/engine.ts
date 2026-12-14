@@ -318,7 +318,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   // =========================================================================
   // 2. BUILD WORLD, VFX, UPGRADED PLAYER & 3 BOSSES
   // =========================================================================
-  const world = buildWorld(scene, toonGradientMap, rng);
+  const world = buildWorld(
+    scene,
+    toonGradientMap,
+    rng,
+    isSoftwareGl ? 1 : renderer.capabilities.getMaxAnisotropy(),
+  );
   const vfx = new VFXManager(scene, camera, document.getElementById('damage-layer'));
   vfxRef = vfx;
   vfx.setViewportSize(initSize.w, initSize.h);
@@ -774,18 +779,37 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const pct = clamp((bossObj.hp / bossObj.maxHp) * 100, 0, 100);
     const fill = document.getElementById('boss-hp-fill');
     const delay = document.getElementById('boss-hp-delay');
+    const hpValue = document.getElementById('boss-hp-value');
     if (fill) fill.style.width = `${pct}%`;
     if (delay) delay.style.width = `${pct}%`;
+    if (hpValue) hpValue.textContent = `${Math.max(0, Math.ceil(bossObj.hp))} / ${bossObj.maxHp}`;
   };
+
+  const formatBossEpithet = (raw: string): string =>
+    raw
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
 
   const showBossHUD = (bossObj: BaseBoss, themeClass: 'theme-crimson' | 'theme-aqua' | 'theme-violet') => {
     const hud = document.getElementById('boss-hud');
     const title = document.getElementById('boss-title');
+    const epithet = document.getElementById('boss-epithet');
     const badge = document.getElementById('boss-phase-badge');
     if (hud) hud.className = `visible ${themeClass}`;
-    if (title) title.textContent = bossObj.title;
+    const parts = bossObj.title.split('·').map((s) => s.trim());
+    if (title) title.textContent = parts[0] || bossObj.title;
+    if (epithet) epithet.textContent = parts[1] ? formatBossEpithet(parts[1]) : '';
     if (badge) {
-      badge.textContent = bossObj.phase === 2 ? 'PHASE II' : 'PHASE I';
+      if (bossObj.phase === 2) {
+        badge.textContent =
+          bossObj.id === 'kurogane'
+            ? 'Phase II · Enraged'
+            : bossObj.id === 'mizuchi'
+              ? 'Phase II · Monsoon'
+              : 'Phase II · Convergence';
+      } else {
+        badge.textContent = 'Phase I';
+      }
       badge.classList.toggle('enraged', bossObj.phase === 2);
     }
     updateBossHPUI(bossObj);
@@ -1700,16 +1724,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       if (bossObj.id === 'kurogane') {
         audio.playBossRoar();
         vfx.spawnBurst(bossObj.pos, 0xf43f5e, 24, 3.2);
-        if (badge) badge.textContent = 'PHASE II · ENRAGED';
+        if (badge) badge.textContent = 'Phase II · Enraged';
       } else if (bossObj.id === 'mizuchi') {
         audio.playGeyserBlast();
         vfx.spawnBurst(bossObj.pos, 0x38bdf8, 24, 3.2);
-        if (badge) badge.textContent = 'PHASE II · MONSOON';
+        if (badge) badge.textContent = 'Phase II · Monsoon';
         world.monsoonRain.visible = true;
       } else {
         audio.playBossRoar();
         vfx.spawnBurst(bossObj.pos, 0xe879f9, 28, 3.6);
-        if (badge) badge.textContent = 'PHASE II · CONVERGENCE';
+        if (badge) badge.textContent = 'Phase II · Convergence';
       }
     }
 
@@ -4637,9 +4661,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       sealOvercharge || storyState.worldRestored ? 0xfef08a : reclaimedCount >= 2 ? 0xbae6fd : 0x7dd3fc,
     );
 
-    // Animate Solace Haven Village, Scenic Valley Landmarks & Boss Fight Arenas
+    // Animate Solace Haven Village, Scenic Valley Landmarks, Waterfall Sanctuary & Boss Fight Arenas
     world.village.update(dt, elapsed, player.pos);
     world.updateLandmarks(dt, elapsed);
+    world.updateWaterfall(dt, elapsed, player.pos, _baseH, _baseS, sunDir);
     arenaEngagementState.kurogane = kurogane.engaged;
     arenaEngagementState.mizuchi = mizuchi.engaged;
     arenaEngagementState.vaelor = vaelor.engaged;

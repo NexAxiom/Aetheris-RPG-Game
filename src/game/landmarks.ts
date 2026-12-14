@@ -91,6 +91,9 @@ export function buildValleyLandmarks(
   let wayshrineGem: THREE.Mesh | null = null;
   let wayshrineGemBaseY = 0;
 
+  let highlandBellPivot: THREE.Group | null = null;
+  const cavernCrystals: THREE.Mesh[] = [];
+
   const rockGeo = new THREE.DodecahedronGeometry(1, 0);
   const placeBoulder = (x: number, z: number, scale: number, mat = darkStoneMat) => {
     const y = getTerrainHeight(x, z);
@@ -874,6 +877,534 @@ export function buildValleyLandmarks(
   placeSignpost(-13.8, 13.5, -0.72);
   placeSignpost(56.5, 29.8, 0.35);
   placeSignpost(2.8, 34.5, -0.2);
+  placeSignpost(96.5, 102.5, 0.78);
+
+  // =========================================================================
+  // 7. FAR NORTH-EAST HIGHLAND STONE ARCH & BRONZE WIND-BELL SHRINE (110, -102)
+  // =========================================================================
+  {
+    const cx = LANDMARK_ZONES.neHighlandArch.x;
+    const cz = LANDMARK_ZONES.neHighlandArch.z;
+    const fy = getTerrainHeight(cx, cz);
+
+    const shrine = new THREE.Group();
+    shrine.position.set(cx, fy, cz);
+    shrine.rotation.y = -0.65;
+
+    const stoneBase = new THREE.Mesh(new THREE.CylinderGeometry(6.4, 7.1, 0.52, 12), mossyStoneMat);
+    stoneBase.position.y = 0.2;
+    stoneBase.receiveShadow = true;
+    shrine.add(stoneBase);
+
+    // Sculpted natural stone arch framing the highland bell
+    for (const sx of [-4.6, 4.6]) {
+      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.55, 6.2, 7), darkStoneMat);
+      spire.position.set(sx, 3.1, -2.4);
+      spire.rotation.z = sx > 0 ? 0.14 : -0.14;
+      spire.castShadow = true;
+      spire.receiveShadow = true;
+      shrine.add(spire);
+      addCollider(cx + sx * Math.cos(0.65), cz + sx * Math.sin(0.65), 1.4);
+    }
+    const archSpan = new THREE.Mesh(new THREE.BoxGeometry(9.6, 1.35, 2.2), mossyStoneMat);
+    archSpan.position.set(0, 6.25, -2.4);
+    archSpan.castShadow = true;
+    shrine.add(archSpan);
+
+    // Timber belfry frame & gently swaying bronze temple bell
+    const belfry = new THREE.Group();
+    belfry.position.set(0, 0.45, 0.8);
+    for (const sx of [-1.7, 1.7]) {
+      for (const sz of [-1.4, 1.4]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 3.8, 7), darkTimberMat);
+        post.position.set(sx, 1.9, sz);
+        post.castShadow = true;
+        belfry.add(post);
+      }
+    }
+    const bellRoof = new THREE.Mesh(new THREE.ConeGeometry(3.35, 1.85, 4), roofMossMat);
+    bellRoof.position.y = 4.65;
+    bellRoof.rotation.y = Math.PI / 4;
+    bellRoof.castShadow = true;
+    belfry.add(bellRoof);
+
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.22, 0.24), timberMat);
+    beam.position.y = 3.65;
+    belfry.add(beam);
+
+    highlandBellPivot = new THREE.Group();
+    highlandBellPivot.position.set(0, 3.6, 0);
+    const bellBody = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.68, 1.15, 12), goldMat);
+    bellBody.position.y = -0.82;
+    bellBody.castShadow = true;
+    const bellCord = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.4, 6), ironMat);
+    bellCord.position.y = -0.15;
+    highlandBellPivot.add(bellBody, bellCord);
+    belfry.add(highlandBellPivot);
+    shrine.add(belfry);
+    addCollider(cx, cz, 2.2);
+
+    scene.add(shrine);
+
+    const archTrees: [number, number, number, boolean][] = [
+      [cx - 12, cz - 8, 1.35, false],
+      [cx + 11, cz - 10, 1.25, true],
+      [cx + 13, cz + 7, 1.3, false],
+      [cx - 11, cz + 10, 1.2, false],
+    ];
+    for (const [tx, tz, sc, bl] of archTrees) createAnimeTree(tx, tz, sc, bl);
+    placeBoulder(cx - 8.5, cz - 2.5, 1.45, mossyStoneMat);
+    placeBoulder(cx + 9.2, cz + 2.8, 1.35, darkStoneMat);
+  }
+
+  // =========================================================================
+  // 8. NORTH-WEST WOODCUTTER'S TIMBER MILL & RUINED AQUEDUCT (-42, -112)
+  // =========================================================================
+  {
+    const cx = LANDMARK_ZONES.nwTimberMill.x;
+    const cz = LANDMARK_ZONES.nwTimberMill.z;
+    const fy = getTerrainHeight(cx, cz);
+
+    const mill = new THREE.Group();
+    mill.position.set(cx, fy, cz);
+
+    // Open-sided timber sawmill shed
+    const shed = new THREE.Group();
+    shed.position.set(-2.4, 0, 1.8);
+    shed.rotation.y = 0.32;
+    for (const sx of [-2.3, 2.3]) {
+      for (const sz of [-1.7, 1.7]) {
+        const p = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.2, 0.24), darkTimberMat);
+        p.position.set(sx, 1.6, sz);
+        p.castShadow = true;
+        shed.add(p);
+      }
+    }
+    const shedRoof = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.22, 4.4), plankMat);
+    shedRoof.position.set(0, 3.35, 0);
+    shedRoof.rotation.x = 0.14;
+    shedRoof.castShadow = true;
+    shed.add(shedRoof);
+
+    // Stacked cut timber logs under shelter
+    const logGeo = new THREE.CylinderGeometry(0.24, 0.25, 2.8, 8);
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 4 - row; col++) {
+        const lg = new THREE.Mesh(logGeo, row % 2 === 0 ? timberMat : darkTimberMat);
+        lg.rotation.z = Math.PI / 2;
+        lg.position.set(0, 0.26 + row * 0.42, -0.75 + col * 0.5 + row * 0.25);
+        lg.castShadow = true;
+        shed.add(lg);
+      }
+    }
+    mill.add(shed);
+    addCollider(cx - 2.4, cz + 1.8, 2.7);
+
+    // Chopping block stump with wedged iron woodcutter's axe
+    const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.62, 0.82, 9), darkTimberMat);
+    stump.position.set(2.4, 0.41, 2.6);
+    stump.castShadow = true;
+    const axeHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.05, 6), plankMat);
+    axeHandle.position.set(2.58, 1.18, 2.6);
+    axeHandle.rotation.z = -0.58;
+    const axeBlade = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.22, 0.06), ironMat);
+    axeBlade.position.set(2.38, 0.92, 2.6);
+    axeBlade.rotation.z = -0.35;
+    mill.add(stump, axeHandle, axeBlade);
+    addCollider(cx + 2.4, cz + 2.6, 0.8);
+
+    // Ruined moss-draped ancient stone aqueduct arches rising behind the mill
+    for (let i = 0; i < 3; i++) {
+      const ax = -4.2 + i * 4.6;
+      const az = -5.4;
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(1.35, 5.2, 1.35), mossyStoneMat);
+      pier.position.set(ax, 2.6, az);
+      pier.castShadow = true;
+      pier.receiveShadow = true;
+      mill.add(pier);
+      addCollider(cx + ax, cz + az, 1.0);
+
+      if (i < 2) {
+        const span = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.95, 1.2), paleStoneMat);
+        span.position.set(ax + 2.3, 5.05, az);
+        span.castShadow = true;
+        mill.add(span);
+      }
+    }
+
+    scene.add(mill);
+
+    const millTrees: [number, number, number, boolean][] = [
+      [cx - 13, cz - 9, 1.35, false],
+      [cx + 12, cz - 10, 1.4, false],
+      [cx + 14, cz + 6, 1.25, false],
+      [cx - 12, cz + 11, 1.3, false],
+      [cx + 2, cz + 14, 1.15, true],
+    ];
+    for (const [tx, tz, sc, bl] of millTrees) createAnimeTree(tx, tz, sc, bl);
+    placeBoulder(cx + 9.2, cz - 2.4, 1.4, mossyStoneMat);
+  }
+
+  // =========================================================================
+  // 9. FAR SOUTH-WEST SUNLIT ORCHARD & STONE WISHING WELL (-116, 112)
+  // =========================================================================
+  {
+    const cx = LANDMARK_ZONES.swOrchardWell.x;
+    const cz = LANDMARK_ZONES.swOrchardWell.z;
+    const fy = getTerrainHeight(cx, cz);
+
+    const orchard = new THREE.Group();
+    orchard.position.set(cx, fy, cz);
+
+    // Flagstone terrace & carved stone wishing well
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 5.0, 0.24, 16), paleStoneMat);
+    pad.position.y = 0.08;
+    pad.receiveShadow = true;
+    orchard.add(pad);
+
+    const wellWall = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.5, 1.15, 12), mossyStoneMat);
+    wellWall.position.y = 0.68;
+    wellWall.castShadow = true;
+    wellWall.receiveShadow = true;
+    const wellWater = new THREE.Mesh(
+      new THREE.CircleGeometry(1.12, 12),
+      new THREE.MeshBasicMaterial({ color: 0x0ea5e9 }),
+    );
+    wellWater.rotation.x = -Math.PI / 2;
+    wellWater.position.y = 1.06;
+    orchard.add(wellWall, wellWater);
+    addCollider(cx, cz, 1.65);
+
+    for (const sx of [-1.18, 1.18]) {
+      const wp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.4, 0.18), darkTimberMat);
+      wp.position.set(sx, 2.2, 0);
+      wp.castShadow = true;
+      orchard.add(wp);
+    }
+    const wellRoof = new THREE.Mesh(new THREE.ConeGeometry(2.3, 1.35, 4), roofMossMat);
+    wellRoof.position.y = 3.85;
+    wellRoof.rotation.y = Math.PI / 4;
+    wellRoof.castShadow = true;
+    const wellAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.5, 6), timberMat);
+    wellAxle.rotation.z = Math.PI / 2;
+    wellAxle.position.y = 2.35;
+    const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.36, 8), plankMat);
+    bucket.position.set(0, 1.58, 0);
+    orchard.add(wellRoof, wellAxle, bucket);
+
+    // Rustic split-rail wooden orchard fence & golden hay bales
+    const hayMat = toonMat(0xdcb452);
+    for (let f = 0; f < 5; f++) {
+      const a = 0.55 + f * 0.48;
+      const fx = Math.cos(a) * 9.5;
+      const fz = Math.sin(a) * 9.5;
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 1.35, 6), darkTimberMat);
+      post.position.set(fx, 0.65, fz);
+      post.castShadow = true;
+      orchard.add(post);
+      if (f < 4) {
+        const na = 0.55 + (f + 1) * 0.48;
+        const nx = Math.cos(na) * 9.5;
+        const nz = Math.sin(na) * 9.5;
+        const dist = Math.hypot(nx - fx, nz - fz);
+        for (const ry of [0.55, 1.0]) {
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(dist, 0.1, 0.08), plankMat);
+          rail.position.set((fx + nx) * 0.5, ry, (fz + nz) * 0.5);
+          rail.rotation.y = -Math.atan2(nz - fz, nx - fx);
+          orchard.add(rail);
+        }
+      }
+    }
+    for (const [hx, hz, hy, rot] of [
+      [-6.2, -3.5, 0.48, 0.2],
+      [-5.1, -4.4, 0.48, -0.35],
+      [-5.6, -3.9, 1.25, 0.6],
+    ]) {
+      const bale = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.15, 10), hayMat);
+      bale.rotation.z = Math.PI / 2;
+      bale.rotation.y = rot;
+      bale.position.set(hx, hy, hz);
+      bale.castShadow = true;
+      orchard.add(bale);
+    }
+
+    scene.add(orchard);
+
+    const orchardTrees: [number, number, number, boolean][] = [
+      [cx - 12, cz - 8, 1.25, true],
+      [cx - 5, cz - 13, 1.3, true],
+      [cx + 11, cz - 10, 1.2, true],
+      [cx + 13, cz + 4, 1.35, false],
+      [cx + 6, cz + 13, 1.25, true],
+      [cx - 10, cz + 11, 1.3, false],
+    ];
+    for (const [tx, tz, sc, bl] of orchardTrees) createAnimeTree(tx, tz, sc, bl);
+    placeBoulder(cx + 8.5, cz - 6.2, 1.2, mossyStoneMat);
+  }
+
+  // =========================================================================
+  // 10. FAR EAST CRYSTAL GEODE CAVERN OUTCROP (126, -30)
+  // =========================================================================
+  {
+    const cx = LANDMARK_ZONES.eastCrystalCavern.x;
+    const cz = LANDMARK_ZONES.eastCrystalCavern.z;
+    const fy = getTerrainHeight(cx, cz);
+
+    const cavern = new THREE.Group();
+    cavern.position.set(cx, fy, cz);
+    cavern.rotation.y = -Math.PI * 0.55;
+
+    // Rocky cavern shell arching over glowing geode crystal spires
+    const rockSpecs: [number, number, number, number, number, number][] = [
+      [0, 3.2, -4.4, 5.2, 4.4, 3.4],
+      [-4.4, 2.2, -2.0, 3.2, 3.5, 2.8],
+      [4.5, 2.1, -1.8, 3.1, 3.3, 2.7],
+      [-5.6, 1.1, 1.4, 2.3, 1.9, 2.1],
+      [5.5, 1.0, 1.6, 2.2, 1.8, 2.0],
+      [0, 5.6, -2.6, 5.4, 1.8, 3.6],
+    ];
+    for (const [rx, ry, rz, sx, sy, sz] of rockSpecs) {
+      const m = new THREE.Mesh(rockGeo, darkStoneMat);
+      m.position.set(rx, ry, rz);
+      m.scale.set(sx, sy, sz);
+      m.rotation.set(rng() * 0.4, rng() * Math.PI, rng() * 0.4);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      cavern.add(m);
+    }
+    addCollider(cx + 2.2, cz, 3.6);
+
+    // Radiant turquoise & amber quartz crystal clusters emerging from the rock floor
+    const amberCrystalMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.72,
+      roughness: 0.14,
+      metalness: 0.18,
+      clearcoat: 1.0,
+      flatShading: true,
+    });
+    const spireGeo = new THREE.ConeGeometry(0.45, 2.8, 6);
+    const crystalSpots: [number, number, number, number, number, boolean][] = [
+      [0, 1.4, -1.2, 1.35, 0.1, true],
+      [-1.4, 1.1, -0.6, 1.05, 0.28, true],
+      [1.5, 1.15, -0.5, 1.1, -0.26, false],
+      [-2.8, 0.85, 0.9, 0.82, 0.34, false],
+      [2.6, 0.9, 1.1, 0.88, -0.32, true],
+      [0.4, 0.95, 0.5, 0.75, 0.18, false],
+    ];
+    for (const [kx, ky, kz, sc, tilt, isCyan] of crystalSpots) {
+      const sp = new THREE.Mesh(spireGeo, isCyan ? cyanRelicMat : amberCrystalMat);
+      sp.position.set(kx, ky, kz);
+      sp.scale.set(sc * 0.85, sc, sc * 0.85);
+      sp.rotation.set((rng() - 0.5) * 0.3, rng() * Math.PI, tilt);
+      sp.castShadow = true;
+      cavern.add(sp);
+      cavernCrystals.push(sp);
+    }
+
+    // Explorer's wooden supply crate & lantern outside the cavern mouth
+    const cCrate = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.85, 0.95), plankMat);
+    cCrate.position.set(-3.2, 0.42, 4.1);
+    cCrate.rotation.y = 0.4;
+    cCrate.castShadow = true;
+    const cLantern = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.4, 0.3), warmGlowMat);
+    cLantern.position.set(-3.2, 1.05, 4.1);
+    cavern.add(cCrate, cLantern);
+
+    scene.add(cavern);
+
+    createAnimeTree(cx - 11, cz - 11, 1.3, false);
+    createAnimeTree(cx - 13, cz + 8, 1.25, false);
+    createAnimeTree(cx + 4, cz + 14, 1.2, true);
+    placeBoulder(cx - 8.5, cz + 4.5, 1.3, darkStoneMat);
+  }
+
+  // =========================================================================
+  // 11. SOUTH-EAST WATERFALL APPROACH WAYSTONE & RUIN ARCH (60, 114)
+  // =========================================================================
+  {
+    const cx = LANDMARK_ZONES.southWaystone.x;
+    const cz = LANDMARK_ZONES.southWaystone.z;
+    const fy = getTerrainHeight(cx, cz);
+
+    const ws = new THREE.Group();
+    ws.position.set(cx, fy, cz);
+    ws.rotation.y = 0.18;
+
+    // Mossy stone archway welcoming travelers toward the Waterfall Sanctuary
+    for (const sx of [-2.8, 2.8]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(1.1, 4.2, 1.1), mossyStoneMat);
+      col.position.set(sx, 2.1, -3.6);
+      col.castShadow = true;
+      col.receiveShadow = true;
+      ws.add(col);
+      addCollider(cx + sx, cz - 3.6, 0.85);
+    }
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.72, 1.35), paleStoneMat);
+    lintel.position.set(0, 4.45, -3.6);
+    lintel.castShadow = true;
+    ws.add(lintel);
+
+    // Carved Waystone Obelisk & Twin Warm Lanterns
+    const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.65, 3.6, 4), darkStoneMat);
+    obelisk.position.set(4.4, 1.8, 1.8);
+    obelisk.rotation.y = Math.PI / 4;
+    obelisk.castShadow = true;
+    const obGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), emeraldGlowMat);
+    obGem.position.set(4.4, 3.85, 1.8);
+    ws.add(obelisk, obGem);
+    addCollider(cx + 4.4, cz + 1.8, 0.8);
+
+    // Wooden resting bench along the trail
+    const bSeat = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.15, 0.68), plankMat);
+    bSeat.position.set(-4.2, 0.5, 2.6);
+    bSeat.castShadow = true;
+    for (const lx of [-5.0, -3.4]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.5, 0.55), darkTimberMat);
+      leg.position.set(lx, 0.25, 2.6);
+      ws.add(leg);
+    }
+    ws.add(bSeat);
+
+    scene.add(ws);
+    createAnimeTree(cx - 10, cz + 8, 1.25, true);
+    createAnimeTree(cx + 11, cz + 9, 1.3, false);
+    placeBoulder(cx - 8.2, cz - 5.5, 1.25, mossyStoneMat);
+  }
+
+  // =========================================================================
+  // 12. SCATTERED MICRO-DISCOVERIES FILLING REMAINING OPEN MEADOWS
+  // =========================================================================
+  // 12A. Mid-NE Meadow Shepherd's Wagon & Stone Cairn (38, -24)
+  {
+    const wx = 38;
+    const wz = -24;
+    const wy = getTerrainHeight(wx, wz);
+    const wagon = new THREE.Group();
+    wagon.position.set(wx, wy, wz);
+    wagon.rotation.y = 0.55;
+
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.28, 3.6), plankMat);
+    bed.position.y = 0.92;
+    bed.castShadow = true;
+    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.85, 3.5), timberMat);
+    sideL.position.set(-1.05, 1.38, 0);
+    const sideR = sideL.clone();
+    sideR.position.x = 1.05;
+    const canopy = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.12, 1.12, 3.2, 10, 1, true, 0, Math.PI),
+      canvasMat,
+    );
+    canopy.rotation.z = Math.PI / 2;
+    canopy.rotation.y = Math.PI / 2;
+    canopy.position.y = 1.82;
+    canopy.castShadow = true;
+    wagon.add(bed, sideL, sideR, canopy);
+
+    const wheelGeo = new THREE.TorusGeometry(0.56, 0.08, 6, 12);
+    for (const sx of [-1.22, 1.22]) {
+      for (const sz of [-1.15, 1.15]) {
+        const w = new THREE.Mesh(wheelGeo, darkTimberMat);
+        w.rotation.y = Math.PI / 2;
+        w.position.set(sx, 0.58, sz);
+        w.castShadow = true;
+        wagon.add(w);
+      }
+    }
+    scene.add(wagon);
+    addCollider(wx, wz, 2.2);
+
+    // Stacked stone cairn beside the wagon
+    const cairnX = wx + 5.2;
+    const cairnZ = wz + 3.4;
+    const cairnY = getTerrainHeight(cairnX, cairnZ);
+    for (let k = 0; k < 4; k++) {
+      const r = 0.72 - k * 0.14;
+      const st = new THREE.Mesh(rockGeo, k % 2 === 0 ? mossyStoneMat : paleStoneMat);
+      st.position.set(cairnX, cairnY + 0.3 + k * 0.45, cairnZ);
+      st.scale.set(r * 1.25, r * 0.68, r * 1.15);
+      st.castShadow = true;
+      scene.add(st);
+    }
+    addCollider(cairnX, cairnZ, 0.9);
+  }
+
+  // 12B. Ancient Mossy Megalith Trilithon (-20, 114) between Village & South Glade
+  {
+    const mx = -20;
+    const mz = 114;
+    const my = getTerrainHeight(mx, mz);
+    const mega = new THREE.Group();
+    mega.position.set(mx, my, mz);
+    mega.rotation.y = -0.28;
+
+    for (const sx of [-2.2, 2.2]) {
+      const st = new THREE.Mesh(new THREE.BoxGeometry(1.3, 4.6, 1.1), druidSlateMat);
+      st.position.set(sx, 2.25, 0);
+      st.rotation.z = sx > 0 ? 0.05 : -0.05;
+      st.castShadow = true;
+      st.receiveShadow = true;
+      mega.add(st);
+      addCollider(mx + sx, mz, 0.95);
+    }
+    const topStone = new THREE.Mesh(new THREE.BoxGeometry(6.4, 1.15, 1.45), mossyStoneMat);
+    topStone.position.y = 4.95;
+    topStone.castShadow = true;
+    mega.add(topStone);
+    scene.add(mega);
+    placeBoulder(mx + 6.5, mz - 3.5, 1.35, mossyStoneMat);
+    placeBoulder(mx - 6.2, mz + 4.2, 1.2, darkStoneMat);
+  }
+
+  // 12C. Far-West Wayfarer's Obelisk & Fallen Supply Cart (-116, -28)
+  {
+    const ox = -116;
+    const oz = -28;
+    const oy = getTerrainHeight(ox, oz);
+    const ob = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.88, 5.2, 5), druidSlateMat);
+    ob.position.set(ox, oy + 2.5, oz);
+    ob.rotation.z = 0.07;
+    ob.castShadow = true;
+    ob.receiveShadow = true;
+    scene.add(ob);
+    addCollider(ox, oz, 1.05);
+
+    const crateA = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.9, 1.0), plankMat);
+    crateA.position.set(ox + 2.4, getTerrainHeight(ox + 2.4, oz + 1.6) + 0.45, oz + 1.6);
+    crateA.rotation.y = 0.4;
+    crateA.castShadow = true;
+    const barrelA = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.4, 1.05, 8), timberMat);
+    barrelA.position.set(ox + 3.5, getTerrainHeight(ox + 3.5, oz + 0.8) + 0.45, oz + 0.8);
+    barrelA.rotation.z = Math.PI / 2;
+    barrelA.rotation.y = 0.7;
+    barrelA.castShadow = true;
+    scene.add(crateA, barrelA);
+  }
+
+  // 12D. Scattered Fallen Mossy Hollow Logs across open meadow stretches
+  const fallenLogCoords: [number, number, number][] = [
+    [-26, -72, 0.4],
+    [32, -76, -0.8],
+    [76, -18, 1.1],
+    [-82, -16, -0.35],
+    [-28, 32, 0.95],
+    [34, 72, -0.55],
+    [-92, 52, 0.25],
+    [104, 38, -1.05],
+  ];
+  const fallenLogGeo = new THREE.CylinderGeometry(0.36, 0.44, 4.2, 8);
+  for (const [lx, lz, rot] of fallenLogCoords) {
+    const ly = getTerrainHeight(lx, lz);
+    const log = new THREE.Mesh(fallenLogGeo, darkTimberMat);
+    log.position.set(lx, ly + 0.34, lz);
+    log.rotation.z = Math.PI / 2;
+    log.rotation.y = rot;
+    log.castShadow = true;
+    log.receiveShadow = true;
+    scene.add(log);
+    addCollider(lx, lz, 0.7);
+  }
 
   // Mark animated landmark elements dynamic so static masonry/timber merges cleanly
   markDynamic(neRelicMesh);
@@ -887,6 +1418,8 @@ export function buildValleyLandmarks(
   markDynamic(druidCrystal);
   markDynamic(druidRing);
   markDynamic(wayshrineGem);
+  markDynamic(highlandBellPivot);
+  for (let i = 0; i < cavernCrystals.length; i++) markDynamic(cavernCrystals[i]);
 
   // =========================================================================
   // PER-FRAME ZERO-GC ANIMATION UPDATE
@@ -934,6 +1467,10 @@ export function buildValleyLandmarks(
     if (wayshrineGem) {
       wayshrineGem.position.y = wayshrineGemBaseY + Math.sin(elapsed * 2.2) * 0.14;
       wayshrineGem.rotation.y += dt * 1.15;
+    }
+
+    if (highlandBellPivot) {
+      highlandBellPivot.rotation.z = Math.sin(elapsed * 1.35) * 0.09;
     }
   }
 

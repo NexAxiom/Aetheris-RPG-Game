@@ -66,11 +66,29 @@ export const VILLAGE_ZONE = {
   squareRadius: 16.5,
 } as const;
 
+export const WATERFALL_ZONE = {
+  x: 116,
+  z: 106,
+  poolX: 115,
+  poolZ: 105,
+  cliffX: 132,
+  cliffZ: 120,
+  poolRadius: 14.5,
+  sanctuaryRadius: 29.0,
+  floorY: -0.28,
+  waterY: 0.22,
+} as const;
+
 export const LANDMARK_ZONES = {
   neRuins: { x: 68, z: -56, radius: 18.5, floorY: 3.2 },
   eastCamp: { x: 88, z: 6, radius: 16.0, floorY: 2.1 },
   southGlade: { x: 16, z: 88, radius: 17.0, floorY: 1.45 },
   westStones: { x: -96, z: 8, radius: 16.5, floorY: 2.4 },
+  neHighlandArch: { x: 110, z: -102, radius: 15.0, floorY: 3.6 },
+  nwTimberMill: { x: -42, z: -112, radius: 15.0, floorY: 3.1 },
+  swOrchardWell: { x: -116, z: 112, radius: 15.0, floorY: 1.85 },
+  eastCrystalCavern: { x: 126, z: -30, radius: 14.0, floorY: 2.8 },
+  southWaystone: { x: 60, z: 114, radius: 12.0, floorY: 1.45 },
 } as const;
 
 export const BRIDGE = {
@@ -90,10 +108,14 @@ export const PATH_POLYLINES: [number, number][][] = [
   [[0, 0], [10, 10], [17, 17], [23, 24]],
   [[47, 36], [56, 44], [64, 52], [71, 58]],
   [[0, 0], [-12, 17], [-27, 35], [-42, 52], [-56, 68]],
-  // Scenic trails leading to the new valley landmarks
+  // Scenic trails leading to the valley landmarks & Emerald Waterfall Sanctuary
   [[0, 0], [22, -14], [46, -34], [68, -56]],
   [[47, 36], [68, 22], [88, 6]],
   [[-12, 17], [4, 48], [16, 88]],
+  [[16, 88], [38, 104], [60, 114], [86, 112], [103, 101]],
+  [[68, -56], [90, -79], [110, -102]],
+  [[88, 6], [108, -12], [126, -30]],
+  [[-86, 86], [-102, 100], [-116, 112]],
 ];
 
 export const DAY_CYCLE_DURATION_SEC = 480; // 8 real minutes for a full natural Day -> Sunset -> Night -> Dawn cycle
@@ -331,15 +353,84 @@ export function getTerrainHeight(x: number, z: number): number {
   const distWestStones = Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z);
   h = lerp(h, LANDMARK_ZONES.westStones.floorY, 1.0 - smoothstep(12.0, 20.0, distWestStones));
 
+  // Level additional scenic landmark clearings across outer valley zones
+  const distNeArch = Math.hypot(x - LANDMARK_ZONES.neHighlandArch.x, z - LANDMARK_ZONES.neHighlandArch.z);
+  h = lerp(h, LANDMARK_ZONES.neHighlandArch.floorY, 1.0 - smoothstep(10.0, 18.5, distNeArch));
+
+  const distNwMill = Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z);
+  h = lerp(h, LANDMARK_ZONES.nwTimberMill.floorY, 1.0 - smoothstep(10.5, 18.5, distNwMill));
+
+  const distSwWell = Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z);
+  h = lerp(h, LANDMARK_ZONES.swOrchardWell.floorY, 1.0 - smoothstep(10.5, 18.5, distSwWell));
+
+  const distEastCavern = Math.hypot(
+    x - LANDMARK_ZONES.eastCrystalCavern.x,
+    z - LANDMARK_ZONES.eastCrystalCavern.z,
+  );
+  h = lerp(h, LANDMARK_ZONES.eastCrystalCavern.floorY, 1.0 - smoothstep(9.5, 17.5, distEastCavern));
+
+  const distSouthWaystone = Math.hypot(
+    x - LANDMARK_ZONES.southWaystone.x,
+    z - LANDMARK_ZONES.southWaystone.z,
+  );
+  h = lerp(h, LANDMARK_ZONES.southWaystone.floorY, 1.0 - smoothstep(8.5, 16.0, distSouthWaystone));
+
+  // Emerald Cascade Waterfall Sanctuary (South-East behind/beside Mizuchi's Water Sanctum)
+  const distWfShore = Math.hypot(x - 102, z - 98);
+  h = lerp(h, 0.85, 1.0 - smoothstep(8.5, 17.0, distWfShore));
+
+  const distWfPool = Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ);
+  const wfPoolMask = 1.0 - smoothstep(WATERFALL_ZONE.poolRadius * 0.72, WATERFALL_ZONE.poolRadius + 4.5, distWfPool);
+  h = lerp(h, WATERFALL_ZONE.floorY, wfPoolMask);
+
+  // Rising stepped rocky cliff shelf backing the waterfall cascade on the SE side
+  const distWfCliff = Math.hypot(
+    (x - WATERFALL_ZONE.cliffX) / 17.0,
+    (z - WATERFALL_ZONE.cliffZ) / 15.0,
+  );
+  const wfCliffMask = 1.0 - smoothstep(0.45, 1.15, distWfCliff);
+  if (wfCliffMask > 0.005) {
+    h = lerp(h, 13.8, wfCliffMask * wfCliffMask);
+  }
+
   const dApproach = Math.sqrt(distToSegmentSq(x, z, 47, 36, 65, 53));
   const approachMask = 1.0 - smoothstep(4.0, 9.5, dApproach);
   if (approachMask > 0.01 && distWater > 24) {
     h = lerp(h, 0.45, approachMask * 0.75);
   }
 
-  const edgeDist = Math.max(Math.abs(x), Math.abs(z));
-  const ridgeFactor = smoothstep(140, 160, edgeDist);
-  h += ridgeFactor * ridgeFactor * 18.0;
+  // Organic jagged perimeter mountain foothills & broken alpine skyline
+  // Replaces a uniform smooth rim wall with irregular spurs, passes, and craggy peaks
+  const edgeRaw = Math.max(Math.abs(x), Math.abs(z));
+  if (edgeRaw > 124) {
+    const angle = Math.atan2(z, x);
+    // Warp the ridge start line organically (±8.5m) so borders never look straight or bowl-like
+    const edgeWarp =
+      fbm2D(x * 0.026 + 5.3, z * 0.026 - 3.7, 3) * 8.5 +
+      Math.sin(angle * 11.0 + 0.7) * 2.8 +
+      Math.cos(angle * 19.0 - 1.4) * 1.9;
+    const warpedEdge = edgeRaw + edgeWarp;
+    const ridgeBase = smoothstep(134, 160, warpedEdge);
+
+    if (ridgeBase > 0.001) {
+      // Ridged multifractal crags + dramatic peak-and-saddle skyline variation
+      const crag1 = 1.0 - Math.abs(fbm2D(x * 0.028 - 11.4, z * 0.028 + 7.9, 3));
+      const crag2 = 1.0 - Math.abs(fbm2D(x * 0.068 + 19.2, z * 0.068 - 14.5, 2));
+      const skylineWave =
+        Math.sin(angle * 7.0 + 1.1) * 0.34 +
+        Math.cos(angle * 13.0 - 0.6) * 0.28 +
+        Math.sin(angle * 23.0 + 2.3) * 0.22 +
+        Math.cos(angle * 37.0 - 1.9) * 0.16;
+      const peakProfile = clamp(0.32 + (skylineWave * 0.5 + 0.5) * 0.78, 0.25, 1.25);
+
+      // Vary from natural lower valley passes (~6m) to dramatic sharp alpine peaks (~31m)
+      const peakHeight = (7.0 + crag1 * crag1 * 17.5 + crag2 * 6.5) * peakProfile;
+      // Add subtle rocky stepping terraces on steep upper slopes
+      const rawLift = Math.pow(ridgeBase, 1.55) * peakHeight;
+      const terrace = Math.sin(rawLift * 0.65) * 0.42 * ridgeBase;
+      h += rawLift + terrace;
+    }
+  }
 
   return h;
 }
@@ -396,6 +487,12 @@ export function getSurfaceType(x: number, z: number): 'wood' | 'water' | 'stone'
   if (Math.hypot(x - SHRINE_ARENA.x, z - SHRINE_ARENA.z) < SHRINE_ARENA.radius + 1.0) return 'stone';
   if (Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z) < ECLIPSE_ARENA.radius + 1.0) return 'stone';
   const y = getTerrainHeight(x, z);
+  if (
+    Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < WATERFALL_ZONE.poolRadius - 0.5 &&
+    y < WATERFALL_ZONE.waterY + 0.14
+  ) {
+    return 'water';
+  }
   if (y < CONFIG.LAKE_WATER_Y + 0.15) return 'water';
   if (Math.hypot(x, z) < 12.0) return 'stone';
   if (Math.hypot(x - VILLAGE_ZONE.x, z - VILLAGE_ZONE.z) < VILLAGE_ZONE.squareRadius) return 'stone';

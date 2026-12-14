@@ -209,22 +209,36 @@ export default function App() {
           <div id="gold-gain-feed" aria-live="polite" />
         </div>
 
-        {/* Top-Center: Minimalist 3-Shard Story Tracker */}
-        <div id="shard-tracker" aria-label="Elemental Shards Reclaimed">
-          <div id="shard-ember" className="shard-diamond ember" title="Ember Shard (Kurogane)" />
-          <div id="shard-tide" className="shard-diamond tide" title="Tide Shard (Mizuchi)" />
-          <div id="shard-eclipse" className="shard-diamond eclipse" title="Eclipse Shard (Vaelor)" />
-        </div>
-
-        {/* Top-Center: Dynamic Boss Health Bar */}
-        <div id="boss-hud" className="theme-crimson">
+        {/* Top-Center: Compact Professional RPG Boss Health Bar */}
+        <div id="boss-hud" className="theme-crimson" aria-live="polite">
           <div id="boss-header">
-            <span id="boss-title">KUROGANE · SHRINE WARDEN</span>
-            <span id="boss-phase-badge">PHASE I</span>
+            <div id="boss-identity">
+              <span id="boss-title">KUROGANE</span>
+              <span id="boss-epithet">Shrine Warden</span>
+            </div>
+            <div id="boss-meta">
+              <span id="boss-phase-badge">Phase I</span>
+              <span id="boss-meta-sep" aria-hidden="true">
+                ·
+              </span>
+              <span id="boss-hp-value" className="tabular-nums">
+                500 / 500
+              </span>
+            </div>
           </div>
-          <div id="boss-hp-bg">
-            <div id="boss-hp-delay" />
-            <div id="boss-hp-fill" />
+          <div id="boss-hp-frame">
+            <span className="boss-ornament left" aria-hidden="true" />
+            <div id="boss-hp-bg">
+              <div id="boss-hp-delay" />
+              <div id="boss-hp-fill" />
+              <div id="boss-hp-sheen" aria-hidden="true" />
+              <div id="boss-hp-ticks" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+            </div>
+            <span className="boss-ornament right" aria-hidden="true" />
           </div>
         </div>
 
