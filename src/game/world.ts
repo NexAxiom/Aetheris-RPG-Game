@@ -25,6 +25,8 @@ import { VillageHandles, buildSolaceHavenVillage } from './village';
 import { batchStaticMeshes, freezeStaticMatrices, markDynamic } from './staticBatch';
 import { createRealisticTerrainMaterial } from './terrainMaterial';
 import { buildWaterfallSanctuary } from './waterfallSanctuary';
+import { TreeVariantKey, buildAnimeTreeVariants } from './animeTrees';
+import { buildLivingWorldWildlife } from './wildlife';
 
 export interface Collider {
   x: number;
@@ -39,6 +41,7 @@ interface TreeInstanceRef {
   localY: number;
   localZ: number;
   localScale: number;
+  localScaleY: number;
 }
 
 export interface WorldTree {
@@ -48,7 +51,9 @@ export interface WorldTree {
   r: number;
   yaw: number;
   scale: number;
+  scaleY: number;
   blossom: boolean;
+  variant: TreeVariantKey;
   trunkRef: TreeInstanceRef | null;
   leafRefs: TreeInstanceRef[];
   hitShake: number;
@@ -94,6 +99,7 @@ export interface WorldHandles {
     sunDir: THREE.Vector3,
   ) => void;
   updateBossArenas: (dt: number, elapsed: number, engaged: BossArenaEngagement) => void;
+  updateWildlife: (dt: number, elapsed: number, playerPos: THREE.Vector3, nightFactor: number) => void;
   triggerTreeHit: (tree: WorldTree, dirX: number, dirZ: number) => void;
   updateTrees: (dt: number) => void;
   spawnSkyBeam: (fromX: number, fromY: number, fromZ: number, colorHex: number) => void;
@@ -752,23 +758,39 @@ export function buildWorld(
   }
 
   // =========================================================================
-  // 6. INSTANCED ANIME TREE REGISTRY (100% ORIGINAL SILHOUETTE, ~97% FEWER DRAW CALLS)
+  // 6. INSTANCED MULTI-VARIANT ANIME TREE REGISTRY (REALISTIC LIMBS & TEXTURES)
   // =========================================================================
-  const TREE_PUFFS = [
-    { x: 0.0, y: 4.1, z: 0.0, r: 1.85 },
-    { x: 0.95, y: 3.5, z: 0.35, r: 1.35 },
-    { x: -0.85, y: 3.6, z: -0.4, r: 1.4 },
-  ] as const;
+  const treeVariants = buildAnimeTreeVariants(toonGradientMap);
+  const TREE_VARIANT_KEYS: TreeVariantKey[] = [
+    'sunlitOak',
+    'meadowElm',
+    'alpineCedar',
+    'sunMaple',
+    'sakura',
+  ];
 
-  const treeTrunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 3.2, 7);
-  const treeLeafGeo = new THREE.IcosahedronGeometry(1, 1);
-  const treeTrunkMat = toonMat(0x6b4426);
-  const treeLeafMats = [toonMat(0x3f9a45), toonMat(0x4caf50), toonMat(0x2f7d3a)];
-  const treeBlossomMats = [toonMat(0xf9a8d4), toonMat(0xfbcfe8), toonMat(0xf472b6)];
+  function pickTreeVariant(x: number, z: number, treeY: number, blossom: boolean): TreeVariantKey {
+    if (blossom) return 'sakura';
+    const r = rng();
+    // Higher ridges & northern slopes lean toward graceful alpine anime cedars
+    if (treeY > 7.5 || z < -62) {
+      if (r < 0.44) return 'alpineCedar';
+      if (r < 0.72) return 'sunlitOak';
+      if (r < 0.9) return 'meadowElm';
+      return 'sunMaple';
+    }
+    // Gentle rolling meadows & village woods get a lush sunlit mix of all 4 green variants
+    if (r < 0.34) return 'sunlitOak';
+    if (r < 0.62) return 'meadowElm';
+    if (r < 0.84) return 'alpineCedar';
+    return 'sunMaple';
+  }
 
   function createAnimeTree(x: number, z: number, scale: number, blossom: boolean) {
     const treeY = getTerrainHeight(x, z);
     const yaw = rng() * Math.PI * 2;
+    const variant = pickTreeVariant(x, z, treeY, blossom);
+    const scaleY = scale * (0.91 + rng() * 0.2);
     const colRadius = 0.58 * scale;
     addCollider(x, z, colRadius);
     trees.push({
@@ -778,7 +800,9 @@ export function buildWorld(
       r: colRadius,
       yaw,
       scale,
+      scaleY,
       blossom,
+      variant,
       trunkRef: null,
       leafRefs: [],
       hitShake: 0,
@@ -809,7 +833,7 @@ export function buildWorld(
     if (tree.trunkRef) {
       const ref = tree.trunkRef;
       _treeLocalPos.set(ref.localX, ref.localY, ref.localZ);
-      _treeLocalScale.setScalar(ref.localScale);
+      _treeLocalScale.set(ref.localScale, ref.localScaleY, ref.localScale);
       _treeChildMat.compose(_treeLocalPos, _treeIdQuat, _treeLocalScale);
       _treeWorldMat.multiplyMatrices(_treeRootMat, _treeChildMat);
       ref.mesh.setMatrixAt(ref.index, _treeWorldMat);
@@ -819,7 +843,7 @@ export function buildWorld(
     for (let i = 0; i < tree.leafRefs.length; i++) {
       const ref = tree.leafRefs[i];
       _treeLocalPos.set(ref.localX, ref.localY, ref.localZ);
-      _treeLocalScale.setScalar(ref.localScale);
+      _treeLocalScale.set(ref.localScale, ref.localScaleY, ref.localScale);
       _treeChildMat.compose(_treeLocalPos, _treeIdQuat, _treeLocalScale);
       _treeWorldMat.multiplyMatrices(_treeRootMat, _treeChildMat);
       ref.mesh.setMatrixAt(ref.index, _treeWorldMat);
@@ -841,68 +865,87 @@ export function buildWorld(
       const qTrees = quadrants[q];
       if (qTrees.length === 0) continue;
 
-      const trunkInst = new THREE.InstancedMesh(treeTrunkGeo, treeTrunkMat, qTrees.length);
-      trunkInst.castShadow = true;
-      trunkInst.receiveShadow = false;
-
-      let greenCount = 0;
-      let blossomCount = 0;
+      const byVariant: Record<TreeVariantKey, WorldTree[]> = {
+        sunlitOak: [],
+        meadowElm: [],
+        alpineCedar: [],
+        sunMaple: [],
+        sakura: [],
+      };
       for (let i = 0; i < qTrees.length; i++) {
-        if (qTrees[i].blossom) blossomCount++;
-        else greenCount++;
+        byVariant[qTrees[i].variant].push(qTrees[i]);
       }
 
-      const greenLeafInsts =
-        greenCount > 0
-          ? treeLeafMats.map((mat) => {
-              const im = new THREE.InstancedMesh(treeLeafGeo, mat, greenCount);
-              im.castShadow = true;
-              return im;
-            })
-          : null;
-      const blossomLeafInsts =
-        blossomCount > 0
-          ? treeBlossomMats.map((mat) => {
-              const im = new THREE.InstancedMesh(treeLeafGeo, mat, blossomCount);
-              im.castShadow = true;
-              return im;
-            })
-          : null;
+      const allInsts: THREE.InstancedMesh[] = [];
 
-      let gIdx = 0;
-      let bIdx = 0;
-      for (let i = 0; i < qTrees.length; i++) {
-        const tr = qTrees[i];
-        tr.trunkRef = {
-          mesh: trunkInst,
-          index: i,
-          localX: 0,
-          localY: 1.6 * tr.scale,
-          localZ: 0,
-          localScale: tr.scale,
-        };
-        const leafInsts = tr.blossom ? blossomLeafInsts! : greenLeafInsts!;
-        const lIdx = tr.blossom ? bIdx++ : gIdx++;
-        tr.leafRefs = TREE_PUFFS.map((pf, pIdx) => ({
-          mesh: leafInsts[pIdx],
-          index: lIdx,
-          localX: pf.x * tr.scale,
-          localY: pf.y * tr.scale,
-          localZ: pf.z * tr.scale,
-          localScale: pf.r * tr.scale,
-        }));
-        applyTreeTransform(tr, 0, 0, false);
+      for (let v = 0; v < TREE_VARIANT_KEYS.length; v++) {
+        const key = TREE_VARIANT_KEYS[v];
+        const list = byVariant[key];
+        if (list.length === 0) continue;
+        const assets = treeVariants[key];
+
+        const trunkInst = new THREE.InstancedMesh(assets.trunkGeo, assets.trunkMat, list.length);
+        trunkInst.castShadow = true;
+        trunkInst.receiveShadow = false;
+
+        const lowerInst = new THREE.InstancedMesh(
+          assets.lowerCanopyGeo,
+          assets.lowerCanopyMat,
+          list.length,
+        );
+        lowerInst.castShadow = true;
+        lowerInst.receiveShadow = false;
+
+        const crownInst = new THREE.InstancedMesh(
+          assets.crownCanopyGeo,
+          assets.crownCanopyMat,
+          list.length,
+        );
+        crownInst.castShadow = true;
+        crownInst.receiveShadow = false;
+
+        for (let i = 0; i < list.length; i++) {
+          const tr = list[i];
+          tr.trunkRef = {
+            mesh: trunkInst,
+            index: i,
+            localX: 0,
+            localY: 0,
+            localZ: 0,
+            localScale: tr.scale,
+            localScaleY: tr.scaleY,
+          };
+          tr.leafRefs = [
+            {
+              mesh: lowerInst,
+              index: i,
+              localX: 0,
+              localY: 0,
+              localZ: 0,
+              localScale: tr.scale,
+              localScaleY: tr.scaleY,
+            },
+            {
+              mesh: crownInst,
+              index: i,
+              localX: 0,
+              localY: 0,
+              localZ: 0,
+              localScale: tr.scale,
+              localScaleY: tr.scaleY,
+            },
+          ];
+          applyTreeTransform(tr, 0, 0, false);
+        }
+
+        allInsts.push(trunkInst, lowerInst, crownInst);
       }
-
-      const allInsts: THREE.InstancedMesh[] = [trunkInst];
-      if (greenLeafInsts) allInsts.push(...greenLeafInsts);
-      if (blossomLeafInsts) allInsts.push(...blossomLeafInsts);
 
       for (let m = 0; m < allInsts.length; m++) {
         const im = allInsts[m];
         im.instanceMatrix.needsUpdate = true;
         im.computeBoundingSphere();
-        if (im.boundingSphere) im.boundingSphere.radius += 2.5;
+        if (im.boundingSphere) im.boundingSphere.radius += 3.5;
         im.frustumCulled = true;
         im.matrixAutoUpdate = false;
         im.updateMatrix();
@@ -1254,6 +1297,11 @@ export function buildWorld(
   freezeStaticMatrices(scene);
 
   // =========================================================================
+  // 12C. LIVING WORLD & WILDLIFE (BIRDS, BUTTERFLIES, NIGHT FIREFLIES, FISH)
+  // =========================================================================
+  const wildlife = buildLivingWorldWildlife(scene, rng);
+
+  // =========================================================================
   // 13. LIVE WORLD SKY BEAMS
   // =========================================================================
   function spawnSkyBeam(fromX: number, fromY: number, fromZ: number, colorHex: number) {
@@ -1354,6 +1402,7 @@ export function buildWorld(
     updateLandmarks: landmarks.update,
     updateWaterfall: waterfallSanctuary.update,
     updateBossArenas: bossArenas.update,
+    updateWildlife: wildlife.update,
     triggerTreeHit,
     updateTrees,
     spawnSkyBeam,

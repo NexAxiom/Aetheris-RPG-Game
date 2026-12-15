@@ -105,17 +105,173 @@ function createOrganicGrassTuftGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Builds a slender gently arched 3D wildflower stem with two sculpted basal leaves.
+ */
+function create3DFlowerStemGeo(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const swayHeights: number[] = [];
+  const shades: number[] = [];
+  const indices: number[] = [];
+  let vOff = 0;
+
+  // Slender 3-sided curved stem from ground (y=0) to bloom head (y=0.56, slight lean x=0.04)
+  const segs = 4;
+  const rBase = 0.022;
+  const rTop = 0.012;
+  const height = 0.56;
+  const leanX = 0.04;
+
+  for (let s = 0; s <= segs; s++) {
+    const t = s / segs;
+    const y = height * t;
+    const cx = leanX * t * t;
+    const r = rBase + (rTop - rBase) * t;
+    const shade = 0.78 + t * 0.24;
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI * 2;
+      positions.push(cx + Math.cos(a) * r, y, Math.sin(a) * r);
+      swayHeights.push(t);
+      shades.push(shade);
+    }
+  }
+  for (let s = 0; s < segs; s++) {
+    const row0 = vOff + s * 3;
+    const row1 = vOff + (s + 1) * 3;
+    for (let k = 0; k < 3; k++) {
+      const kn = (k + 1) % 3;
+      indices.push(row0 + k, row0 + kn, row1 + k);
+      indices.push(row0 + kn, row1 + kn, row1 + k);
+    }
+  }
+  vOff += (segs + 1) * 3;
+
+  // Two sculpted pointed anime basal leaves fanning gracefully from lower stem
+  const leaves = [
+    { angle: 0.45, startY: 0.09, len: 0.22, lift: 0.12, width: 0.055 },
+    { angle: 3.55, startY: 0.16, len: 0.19, lift: 0.11, width: 0.05 },
+  ];
+  for (const lf of leaves) {
+    const dx = Math.cos(lf.angle);
+    const dz = Math.sin(lf.angle);
+    const rx = -dz;
+    const rz = dx;
+    const baseT = lf.startY / height;
+    const midT = (lf.startY + lf.lift * 0.65) / height;
+    const tipT = (lf.startY + lf.lift * 0.85) / height;
+
+    // 4-vertex cupped pointed leaf (base, left-mid, right-mid, arched tip)
+    positions.push(
+      dx * 0.015, lf.startY, dz * 0.015,
+      dx * (lf.len * 0.52) - rx * lf.width, lf.startY + lf.lift * 0.72, dz * (lf.len * 0.52) - rz * lf.width,
+      dx * (lf.len * 0.52) + rx * lf.width, lf.startY + lf.lift * 0.72, dz * (lf.len * 0.52) + rz * lf.width,
+      dx * lf.len, lf.startY + lf.lift * 0.48, dz * lf.len,
+    );
+    swayHeights.push(baseT, midT, midT, tipT);
+    shades.push(0.84, 1.0, 0.96, 1.08);
+    indices.push(vOff, vOff + 1, vOff + 2, vOff + 1, vOff + 3, vOff + 2);
+    vOff += 4;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('aSwayHeight', new THREE.Float32BufferAttribute(swayHeights, 1));
+  geo.setAttribute('aShade', new THREE.Float32BufferAttribute(shades, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a sculpted 3D 5-petal cupped wildflower blossom + raised golden pollen bud.
+ * Uses aPartFlag (0 = petal tinted by instanceColor, 1 = sunlit golden pollen center).
+ */
+function create3DFlowerBloomGeo(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const swayHeights: number[] = [];
+  const partFlags: number[] = [];
+  const shades: number[] = [];
+  const indices: number[] = [];
+  let vOff = 0;
+
+  const headX = 0.04;
+  const headY = 0.56;
+  const headZ = 0.0;
+  // Slight charming tilt so 3D petals face slightly toward sky & viewer
+  const tiltCos = Math.cos(0.22);
+  const tiltSin = Math.sin(0.22);
+
+  const pushHeadVert = (lx: number, ly: number, lz: number, partFlag: number, shade: number) => {
+    const rx = lx * tiltCos - ly * tiltSin;
+    const ry = lx * tiltSin + ly * tiltCos;
+    positions.push(headX + rx, headY + ry, headZ + lz);
+    swayHeights.push(1.0);
+    partFlags.push(partFlag);
+    shades.push(shade);
+  };
+
+  // 5 sculpted cupped 3D petals radiating around the blossom core
+  const petalCount = 5;
+  const petalLen = 0.165;
+  const petalW = 0.068;
+  for (let p = 0; p < petalCount; p++) {
+    const a = (p / petalCount) * Math.PI * 2;
+    const dx = Math.cos(a);
+    const dz = Math.sin(a);
+    const rx = -dz;
+    const rz = dx;
+
+    // Base near pollen center
+    pushHeadVert(dx * 0.022, 0.0, dz * 0.022, 0.0, 0.86);
+    // Left & right mid-cup (gently cupped upward)
+    pushHeadVert(dx * (petalLen * 0.56) - rx * petalW, 0.036, dz * (petalLen * 0.56) - rz * petalW, 0.0, 1.0);
+    pushHeadVert(dx * (petalLen * 0.56) + rx * petalW, 0.036, dz * (petalLen * 0.56) + rz * petalW, 0.0, 0.97);
+    // Graceful outer petal tip (subtle upward anime curve)
+    pushHeadVert(dx * petalLen, 0.056, dz * petalLen, 0.0, 1.08);
+
+    indices.push(vOff, vOff + 1, vOff + 2, vOff + 1, vOff + 3, vOff + 2);
+    vOff += 4;
+  }
+
+  // Raised 6-sided sunlit golden pollen center dome
+  const centerIdx = vOff;
+  pushHeadVert(0, 0.062, 0, 1.0, 1.12);
+  vOff += 1;
+
+  const rimCount = 6;
+  const rimR = 0.048;
+  for (let k = 0; k < rimCount; k++) {
+    const a = (k / rimCount) * Math.PI * 2;
+    pushHeadVert(Math.cos(a) * rimR, 0.014, Math.sin(a) * rimR, 1.0, 0.9);
+  }
+  for (let k = 0; k < rimCount; k++) {
+    const kn = (k + 1) % rimCount;
+    indices.push(centerIdx, vOff + kn, vOff + k);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('aSwayHeight', new THREE.Float32BufferAttribute(swayHeights, 1));
+  geo.setAttribute('aPartFlag', new THREE.Float32BufferAttribute(partFlags, 1));
+  geo.setAttribute('aShade', new THREE.Float32BufferAttribute(shades, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function buildInstancedFoliage(
   scene: THREE.Scene,
   rng: () => number,
 ): { grassMat: THREE.ShaderMaterial } {
   const grassCount = 10500;
   const tuftGeo = createOrganicGrassTuftGeometry();
+  // Shared time uniform so 3D wildflowers sway in perfect breeze sync with the grass
+  const sharedTimeUniform = { value: 0 };
 
   const grassMat = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     uniforms: {
-      uTime: { value: 0 },
+      uTime: sharedTimeUniform,
       uBaseColor: { value: new THREE.Color(0x2c6e26) },
       uTipColor: { value: new THREE.Color(0x9be64c) },
       uSunColor: { value: new THREE.Color(0xfff4c2) },
@@ -335,82 +491,260 @@ export function buildInstancedFoliage(
     scene.add(chunkMesh);
   }
 
-  // Wildflowers (2x2 spatial frustum-culled chunks)
-  const flowerCount = 950;
-  const flowerGeo = new THREE.OctahedronGeometry(0.15, 0);
-  const flowerMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  // =========================================================================
+  // SCULPTED 3D WILDFLOWERS IN TASTEFUL NATURAL MEADOW CLUSTERS (NO SPAM)
+  // =========================================================================
+  const flowerStemGeo = create3DFlowerStemGeo();
+  const flowerBloomGeo = create3DFlowerBloomGeo();
+
+  const flowerStemMat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: sharedTimeUniform,
+      uStemBase: { value: new THREE.Color(0x2f8a36) },
+      uStemTop: { value: new THREE.Color(0x6fd950) },
+    },
+    vertexShader: `
+      attribute float aSwayHeight;
+      attribute float aShade;
+      uniform float uTime;
+      varying float vH;
+      varying float vShade;
+
+      void main() {
+        vH = aSwayHeight;
+        vShade = aShade;
+        vec4 worldBase = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        vec4 worldInst = instanceMatrix * vec4(position, 1.0);
+
+        float phase = fract(sin(dot(worldBase.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831;
+        float gust = sin(worldBase.x * 0.075 + worldBase.z * 0.055 - uTime * 1.95) * 0.5 + 0.5;
+        float swayX = sin(worldBase.x * 0.16 + worldBase.z * 0.11 + uTime * 2.25 + phase) * (0.09 + gust * 0.14);
+        float swayZ = cos(worldBase.x * 0.12 - worldBase.z * 0.15 + uTime * 1.9 + phase * 0.7) * (0.06 + gust * 0.09);
+
+        float bend = vH * vH;
+        worldInst.x += swayX * bend;
+        worldInst.z += swayZ * bend;
+        worldInst.y -= (abs(swayX) + abs(swayZ)) * 0.08 * bend;
+
+        gl_Position = projectionMatrix * viewMatrix * worldInst;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uStemBase;
+      uniform vec3 uStemTop;
+      varying float vH;
+      varying float vShade;
+
+      void main() {
+        vec3 col = mix(uStemBase, uStemTop, smoothstep(0.05, 0.95, vH)) * vShade;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  const flowerBloomMat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: sharedTimeUniform,
+      uPollenColor: { value: new THREE.Color(0xffd84d) },
+      uSunGlow: { value: new THREE.Color(0xfff6d4) },
+    },
+    vertexShader: `
+      attribute float aSwayHeight;
+      attribute float aPartFlag;
+      attribute float aShade;
+      uniform float uTime;
+      varying float vPartFlag;
+      varying float vShade;
+      varying vec3 vInstColor;
+
+      void main() {
+        vPartFlag = aPartFlag;
+        vShade = aShade;
+        #ifdef USE_INSTANCING_COLOR
+          vInstColor = instanceColor;
+        #else
+          vInstColor = vec3(1.0);
+        #endif
+
+        vec4 worldBase = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        vec4 worldInst = instanceMatrix * vec4(position, 1.0);
+
+        float phase = fract(sin(dot(worldBase.xz, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831;
+        float gust = sin(worldBase.x * 0.075 + worldBase.z * 0.055 - uTime * 1.95) * 0.5 + 0.5;
+        float swayX = sin(worldBase.x * 0.16 + worldBase.z * 0.11 + uTime * 2.25 + phase) * (0.09 + gust * 0.14);
+        float swayZ = cos(worldBase.x * 0.12 - worldBase.z * 0.15 + uTime * 1.9 + phase * 0.7) * (0.06 + gust * 0.09);
+
+        float bend = aSwayHeight * aSwayHeight;
+        worldInst.x += swayX * bend;
+        worldInst.z += swayZ * bend;
+        worldInst.y -= (abs(swayX) + abs(swayZ)) * 0.08 * bend;
+
+        gl_Position = projectionMatrix * viewMatrix * worldInst;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uPollenColor;
+      uniform vec3 uSunGlow;
+      varying float vPartFlag;
+      varying float vShade;
+      varying vec3 vInstColor;
+
+      void main() {
+        vec3 baseCol = mix(vInstColor, uPollenColor, step(0.5, vPartFlag));
+        vec3 col = baseCol * vShade + uSunGlow * 0.07;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  // Vibrant anime wildflower harmonies (each natural patch uses 1-2 paired colors)
+  const flowerThemes: [THREE.Color, THREE.Color][] = [
+    [new THREE.Color(0xfffdf2), new THREE.Color(0xffe14d)], // Sunlit daisy white & buttercup gold
+    [new THREE.Color(0x70ceff), new THREE.Color(0xf7fbff)], // Sky forget-me-not & ivory
+    [new THREE.Color(0xff92c8), new THREE.Color(0xffe4ee)], // Soft meadow rose & cream blush
+    [new THREE.Color(0xc89eff), new THREE.Color(0x9bd7ff)], // Meadow lavender & azure
+    [new THREE.Color(0xffd24a), new THREE.Color(0xff9478)], // Sun-marigold & warm coral
+  ];
+
+  // Hand-curated scenic meadow glade anchors across the 320x320 valley (tasteful pockets, never spammed)
+  const curatedGlades: { x: number; z: number; radius: number; count: number; theme: number }[] = [
+    // Around Solace Haven outskirts & sunny hillside clearings
+    { x: VILLAGE_ZONE.x + 28, z: VILLAGE_ZONE.z - 8, radius: 3.4, count: 12, theme: 0 },
+    { x: VILLAGE_ZONE.x - 16, z: VILLAGE_ZONE.z + 24, radius: 3.2, count: 11, theme: 2 },
+    { x: VILLAGE_ZONE.x + 22, z: VILLAGE_ZONE.z + 26, radius: 3.0, count: 10, theme: 4 },
+    { x: VILLAGE_ZONE.x - 28, z: VILLAGE_ZONE.z - 14, radius: 3.2, count: 11, theme: 1 },
+    // Central Aether Meadow clearings (a short walk from the Monolith plaza)
+    { x: 18, z: -18, radius: 3.4, count: 13, theme: 0 },
+    { x: -20, z: -22, radius: 3.2, count: 12, theme: 1 },
+    { x: -24, z: 14, radius: 3.0, count: 11, theme: 3 },
+    { x: 16, z: 24, radius: 3.2, count: 11, theme: 2 },
+    { x: 32, z: -6, radius: 2.9, count: 10, theme: 4 },
+    { x: -12, z: 36, radius: 3.1, count: 10, theme: 0 },
+    // Scenic lakeside & gentle trailside banks
+    { x: 42, z: 16, radius: 3.0, count: 10, theme: 1 },
+    { x: 64, z: -12, radius: 3.2, count: 11, theme: 0 },
+    { x: 52, z: -38, radius: 3.4, count: 12, theme: 2 },
+    { x: 26, z: -56, radius: 3.1, count: 10, theme: 3 },
+    { x: -34, z: -48, radius: 3.2, count: 11, theme: 0 },
+    { x: -58, z: -14, radius: 3.0, count: 10, theme: 1 },
+    { x: -46, z: 32, radius: 3.4, count: 12, theme: 4 },
+    { x: -28, z: 62, radius: 3.2, count: 11, theme: 2 },
+    // Outer highland meadows & Waterfall Sanctuary overlook
+    { x: 14, z: 68, radius: 3.2, count: 11, theme: 1 },
+    { x: 46, z: 88, radius: 3.4, count: 12, theme: 0 },
+    { x: 84, z: 86, radius: 3.0, count: 10, theme: 1 },
+    { x: 96, z: 36, radius: 3.2, count: 11, theme: 3 },
+    { x: 92, z: -34, radius: 3.1, count: 10, theme: 4 },
+    { x: 78, z: -78, radius: 3.2, count: 11, theme: 2 },
+    { x: -64, z: -66, radius: 3.2, count: 10, theme: 3 },
+    { x: -84, z: -20, radius: 3.4, count: 11, theme: 0 },
+    { x: -82, z: 46, radius: 3.2, count: 11, theme: 2 },
+    { x: 4, z: -84, radius: 3.0, count: 10, theme: 0 },
+  ];
+
+  const isValidFlowerSpot = (x: number, z: number): boolean => {
+    const y = getTerrainHeight(x, z);
+    return !(
+      y < CONFIG.LAKE_WATER_Y + 0.65 ||
+      Math.hypot(x, z) < 13.5 ||
+      Math.hypot(x - SHRINE_ARENA.x, z - SHRINE_ARENA.z) < 27.5 ||
+      Math.hypot(x - WATER_ARENA.x, z - WATER_ARENA.z) < 28.5 ||
+      Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z) < 28.5 ||
+      Math.hypot(x - VILLAGE_ZONE.x, z - VILLAGE_ZONE.z) < VILLAGE_ZONE.radius + 2.0 ||
+      Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < WATERFALL_ZONE.poolRadius + 6.5 ||
+      Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z) < 12.0 ||
+      Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z) < 12.0 ||
+      Math.hypot(x - LANDMARK_ZONES.southGlade.x, z - LANDMARK_ZONES.southGlade.z) < 9.0 ||
+      Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < 11.0 ||
+      Math.hypot(x - LANDMARK_ZONES.neHighlandArch.x, z - LANDMARK_ZONES.neHighlandArch.z) < 9.0 ||
+      Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z) < 9.5 ||
+      Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < 9.5 ||
+      Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < 8.5 ||
+      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < 8.0 ||
+      getPathFactor(x, z) > 0.28 ||
+      getTerrainSlope(x, z) > 0.55
+    );
+  };
+
   const FLOWER_GRID = 2;
-  const FLOWER_HALF = 136;
+  const FLOWER_HALF = 138;
   const FLOWER_CELL = (FLOWER_HALF * 2) / FLOWER_GRID;
   const flowerBuckets: ChunkBucket[] = [];
   for (let i = 0; i < FLOWER_GRID * FLOWER_GRID; i++) {
-    flowerBuckets.push(createBucket(300));
+    flowerBuckets.push(createBucket(128));
   }
 
-  const palette = [
-    new THREE.Color(0xf5d042),
-    new THREE.Color(0xf1f5f9),
-    new THREE.Color(0xf472b6),
-    new THREE.Color(0x7dd3fc),
-  ];
+  for (let gIdx = 0; gIdx < curatedGlades.length; gIdx++) {
+    const glade = curatedGlades[gIdx];
+    const [primaryCol, accentCol] = flowerThemes[glade.theme % flowerThemes.length];
+    let placedInGlade = 0;
 
-  let fPlaced = 0;
-  for (let attempt = 0; attempt < flowerCount * 2 && fPlaced < flowerCount; attempt++) {
-    const x = (rng() - 0.5) * 272;
-    const z = (rng() - 0.5) * 272;
-    const y = getTerrainHeight(x, z);
-    if (
-      y < CONFIG.LAKE_WATER_Y + 0.65 ||
-      Math.hypot(x, z) < 13 ||
-      Math.hypot(x - SHRINE_ARENA.x, z - SHRINE_ARENA.z) < 27 ||
-      Math.hypot(x - WATER_ARENA.x, z - WATER_ARENA.z) < 28 ||
-      Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z) < 28 ||
-      Math.hypot(x - VILLAGE_ZONE.x, z - VILLAGE_ZONE.z) < VILLAGE_ZONE.radius + 1.5 ||
-      Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < WATERFALL_ZONE.poolRadius + 6.5 ||
-      Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z) < 11.5 ||
-      Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z) < 11.5 ||
-      Math.hypot(x - LANDMARK_ZONES.southGlade.x, z - LANDMARK_ZONES.southGlade.z) < 8.5 ||
-      Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < 10.5 ||
-      Math.hypot(x - LANDMARK_ZONES.neHighlandArch.x, z - LANDMARK_ZONES.neHighlandArch.z) < 8.5 ||
-      Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z) < 9.0 ||
-      Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < 9.0 ||
-      Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < 8.0 ||
-      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < 7.5 ||
-      getPathFactor(x, z) > 0.3
-    ) {
-      continue;
+    for (let attempt = 0; attempt < glade.count * 4 && placedInGlade < glade.count; attempt++) {
+      // Natural cluster distribution: denser near center, organic wisps toward outer edge
+      const ang = rng() * Math.PI * 2;
+      const dist = Math.pow(rng(), 0.7) * glade.radius;
+      const x = glade.x + Math.cos(ang) * dist;
+      const z = glade.z + Math.sin(ang) * dist;
+      if (!isValidFlowerSpot(x, z)) continue;
+
+      const y = getTerrainHeight(x, z);
+      getTerrainNormal(x, z, slopeNormal);
+      slopeNormal.lerp(upVec, 0.72).normalize();
+      alignQuat.setFromUnitVectors(upVec, slopeNormal);
+
+      randEuler.set(
+        (rng() - 0.5) * 0.24,
+        rng() * Math.PI * 2,
+        (rng() - 0.5) * 0.24,
+        'YXZ',
+      );
+      randQuat.setFromEuler(randEuler);
+
+      dummy.position.set(x, y - 0.03, z);
+      dummy.quaternion.copy(alignQuat).multiply(randQuat);
+      const s = 0.85 + rng() * 0.52;
+      dummy.scale.set(s, s * (0.88 + rng() * 0.28), s);
+      dummy.updateMatrix();
+
+      // 68% primary color + 32% paired accent color with tiny natural hue/lightness variation
+      tempColor.copy(rng() < 0.68 ? primaryCol : accentCol);
+      tempColor.offsetHSL((rng() - 0.5) * 0.025, (rng() - 0.5) * 0.05, (rng() - 0.5) * 0.04);
+
+      const fx = Math.min(FLOWER_GRID - 1, Math.max(0, Math.floor((x + FLOWER_HALF) / FLOWER_CELL)));
+      const fz = Math.min(FLOWER_GRID - 1, Math.max(0, Math.floor((z + FLOWER_HALF) / FLOWER_CELL)));
+      pushToBucket(flowerBuckets[fz * FLOWER_GRID + fx], dummy.matrix, tempColor);
+      placedInGlade++;
     }
-
-    dummy.position.set(x, y + 0.26 + rng() * 0.14, z);
-    dummy.rotation.set(rng() * 3, rng() * 3, rng() * 3);
-    dummy.scale.setScalar(0.7 + rng() * 0.65);
-    dummy.updateMatrix();
-    const col = palette[Math.floor(rng() * palette.length)];
-
-    const fx = Math.min(FLOWER_GRID - 1, Math.max(0, Math.floor((x + FLOWER_HALF) / FLOWER_CELL)));
-    const fz = Math.min(FLOWER_GRID - 1, Math.max(0, Math.floor((z + FLOWER_HALF) / FLOWER_CELL)));
-    pushToBucket(flowerBuckets[fz * FLOWER_GRID + fx], dummy.matrix, col);
-    fPlaced++;
   }
 
   for (let i = 0; i < flowerBuckets.length; i++) {
     const b = flowerBuckets[i];
     if (b.count === 0) continue;
-    const fChunk = new THREE.InstancedMesh(flowerGeo, flowerMat, b.count);
+
+    const stemChunk = new THREE.InstancedMesh(flowerStemGeo, flowerStemMat, b.count);
+    const bloomChunk = new THREE.InstancedMesh(flowerBloomGeo, flowerBloomMat, b.count);
     for (let k = 0; k < b.count; k++) {
       tmpMat.fromArray(b.matrices, k * 16);
-      fChunk.setMatrixAt(k, tmpMat);
+      stemChunk.setMatrixAt(k, tmpMat);
+      bloomChunk.setMatrixAt(k, tmpMat);
       tmpCol.setRGB(b.colors[k * 3], b.colors[k * 3 + 1], b.colors[k * 3 + 2]);
-      fChunk.setColorAt(k, tmpCol);
+      bloomChunk.setColorAt(k, tmpCol);
     }
-    fChunk.instanceMatrix.needsUpdate = true;
-    if (fChunk.instanceColor) fChunk.instanceColor.needsUpdate = true;
-    fChunk.computeBoundingSphere();
-    if (fChunk.boundingSphere) fChunk.boundingSphere.radius += 0.8;
-    fChunk.frustumCulled = true;
-    fChunk.matrixAutoUpdate = false;
-    fChunk.updateMatrix();
-    scene.add(fChunk);
+
+    stemChunk.instanceMatrix.needsUpdate = true;
+    bloomChunk.instanceMatrix.needsUpdate = true;
+    if (bloomChunk.instanceColor) bloomChunk.instanceColor.needsUpdate = true;
+
+    for (const im of [stemChunk, bloomChunk]) {
+      im.computeBoundingSphere();
+      if (im.boundingSphere) im.boundingSphere.radius += 1.2;
+      im.frustumCulled = true;
+      im.matrixAutoUpdate = false;
+      im.updateMatrix();
+      scene.add(im);
+    }
   }
 
   return { grassMat };

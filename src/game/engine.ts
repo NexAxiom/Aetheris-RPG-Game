@@ -364,6 +364,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     comboStep: 0,
     comboWindow: 0,
     attackHitDone: false,
+    perfectDodgeWindow: 0,
+    perfectDodgeCooldown: 0,
+    perfectDodgeSlowMo: 0,
+    perfectDodgeFlashTimer: 0,
+    counterWindow: 0,
+    counterAttackActive: false,
+    lockedOn: false,
     skillCooldown: 0,
     landTimer: 0,
     landStrength: 0,
@@ -609,6 +616,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     duration: 4.8,
     phase1Done: false,
     phase2Done: false,
+    implosionHumDone: false,
     dissolved: false,
     beamSpawned: false,
     bannerShown: false,
@@ -820,6 +828,14 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const hideBossHUD = () => {
     document.getElementById('boss-hud')?.classList.remove('visible');
+    player.lockedOn = false;
+    player.perfectDodgeSlowMo = 0;
+    player.perfectDodgeFlashTimer = 0;
+    player.counterWindow = 0;
+    document.getElementById('lock-reticle')?.classList.remove('visible');
+    document.getElementById('btn-lock')?.classList.remove('available', 'locked');
+    document.getElementById('perfect-dodge-vignette')?.classList.remove('active');
+    document.getElementById('perfect-dodge-flash')?.classList.remove('visible');
   };
 
   const getActiveBoss = (): BaseBoss | null => {
@@ -836,10 +852,36 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     return false;
   };
 
+  const perfectDodgeVignetteEl = document.getElementById('perfect-dodge-vignette');
+  const perfectDodgeFlashEl = document.getElementById('perfect-dodge-flash');
+  const lockReticleEl = document.getElementById('lock-reticle');
+  const attackBtnTextEl = document.getElementById('attack-btn-text');
+
+  const triggerPerfectDodge = () => {
+    player.perfectDodgeWindow = 0;
+    player.perfectDodgeCooldown = 2.6;
+    player.iFrameTimer = Math.max(player.iFrameTimer, 0.74);
+    player.perfectDodgeSlowMo = 0.95;
+    player.perfectDodgeFlashTimer = 0.95;
+    player.counterWindow = 1.65;
+    // Reward crisp evasion with instant stamina recovery & shorter dash cooldown
+    player.stamina = Math.min(player.maxStamina, player.stamina + 28);
+    player.staminaRegenDelay = 0;
+    player.staminaExhausted = false;
+    player.dashCooldown = Math.max(0, player.dashCooldown - 0.35);
+
+    audio.playPerfectDodge();
+    vfx.triggerShake(0.14);
+    vfx.spawnBurst(player.pos, 0x38bdf8, 16, 2.3);
+    vfx.spawnBurst(player.pos, 0xfde047, 10, 1.9);
+    vfx.spawnSlashArc(player.pos, player.yaw, 2.4, 0x7dd3fc, 0, 0, 0.28, 1, 0.85);
+    perfectDodgeVignetteEl?.classList.add('active');
+    perfectDodgeFlashEl?.classList.add('visible');
+  };
+
   const damagePlayer = (amount: number, ignoreIFrames = false) => {
     if (
       player.dead ||
-      (!ignoreIFrames && player.iFrameTimer > 0) ||
       storyState.endingMode !== 'NONE' ||
       bossIntro.active ||
       bossDeath.active ||
@@ -849,6 +891,22 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     ) {
       return;
     }
+
+    // Realistic Perfect Dodge detection: dodging right as an avoidable boss strike connects!
+    if (
+      !ignoreIFrames &&
+      player.perfectDodgeWindow > 0 &&
+      player.perfectDodgeCooldown <= 0 &&
+      getActiveBoss() !== null
+    ) {
+      triggerPerfectDodge();
+      return;
+    }
+
+    if (!ignoreIFrames && player.iFrameTimer > 0) {
+      return;
+    }
+
     player.hp = Math.max(0, player.hp - amount);
     storyState.damageTaken += amount;
     player.iFrameTimer = 0.65;
@@ -868,6 +926,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       player.deathWispTimer = 0;
       player.attackTimer = 0;
       player.dashTimer = 0;
+      player.perfectDodgeWindow = 0;
+      player.perfectDodgeSlowMo = 0;
+      player.perfectDodgeFlashTimer = 0;
+      player.counterWindow = 0;
+      player.counterAttackActive = false;
+      player.lockedOn = false;
+      perfectDodgeVignetteEl?.classList.remove('active');
+      perfectDodgeFlashEl?.classList.remove('visible');
+      lockReticleEl?.classList.remove('visible');
       input.jumpQueued = false;
       input.dashQueued = false;
       input.dashHeld = false;
@@ -1348,6 +1415,33 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
   };
 
+  const showVictoryBanner = (bossId: BossId) => {
+    const banner = document.getElementById('victory-banner');
+    if (!banner) return;
+    const kicker = document.getElementById('victory-kicker');
+    const title = document.getElementById('victory-title');
+    const sub = document.getElementById('victory-sub');
+
+    banner.classList.remove('theme-crimson', 'theme-aqua', 'theme-violet');
+    if (bossId === 'kurogane') {
+      banner.classList.add('theme-crimson');
+      if (kicker) kicker.textContent = 'GUARDIAN VANQUISHED';
+      if (title) title.textContent = 'KUROGANE DEFEATED';
+      if (sub) sub.textContent = 'Shrine Warden · Ember Shard Claimed';
+    } else if (bossId === 'mizuchi') {
+      banner.classList.add('theme-aqua');
+      if (kicker) kicker.textContent = 'GUARDIAN VANQUISHED';
+      if (title) title.textContent = 'MIZUCHI DEFEATED';
+      if (sub) sub.textContent = 'Water Sanctum · Tide Shard Claimed';
+    } else {
+      banner.classList.add('theme-violet');
+      if (kicker) kicker.textContent = 'ECLIPSE SOVEREIGN FELLED';
+      if (title) title.textContent = 'VAELOR DEFEATED';
+      if (sub) sub.textContent = 'Eclipse Peak · Dawn Restored';
+    }
+    banner.classList.add('visible');
+  };
+
   const startBossDeathCutscene = (bossId: BossId, chainSealShatter: boolean) => {
     cleanupBossDeathVisuals();
     closeNpcDialogue();
@@ -1358,6 +1452,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     bossDeath.duration = bossId === 'vaelor' ? 7.2 : 4.8;
     bossDeath.phase1Done = false;
     bossDeath.phase2Done = false;
+    bossDeath.implosionHumDone = false;
     bossDeath.dissolved = false;
     bossDeath.beamSpawned = false;
     bossDeath.bannerShown = false;
@@ -1378,6 +1473,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     document.body.classList.add('boss-cutscene-active');
     document.getElementById('cutscene-skip-btn')?.classList.add('visible');
 
+    audio.stopVaelorChargeSfx();
     audio.playSlowMoFinisher();
     vfx.triggerShake(0.45);
 
@@ -1849,6 +1945,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     player.slainBy = '';
     player.attackTimer = 0;
     player.dashTimer = 0;
+    player.perfectDodgeWindow = 0;
+    player.perfectDodgeCooldown = 0;
+    player.perfectDodgeSlowMo = 0;
+    player.perfectDodgeFlashTimer = 0;
+    player.counterWindow = 0;
+    player.counterAttackActive = false;
+    player.lockedOn = false;
+    perfectDodgeVignetteEl?.classList.remove('active');
+    perfectDodgeFlashEl?.classList.remove('visible');
+    lockReticleEl?.classList.remove('visible');
     player.hp = player.maxHp;
     player.stamina = player.maxStamina;
     player.staminaRegenDelay = 0;
@@ -1937,14 +2043,39 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const performPlayerAttack = () => {
     if (player.dead || player.attackTimer > 0.14) return;
+    const active = getActiveBoss();
+
+    // High-speed Golden-Cyan Aether Counter Slash armed by a Perfect Dodge!
+    if (player.counterWindow > 0) {
+      player.counterWindow = 0;
+      player.counterAttackActive = true;
+      player.comboStep = 3;
+      player.attackKind = 'combo';
+      player.attackDuration = 0.42;
+      player.attackTimer = 0.42;
+      player.comboWindow = 0.9;
+      player.attackVfxFired = false;
+      player.attackHitDone = false;
+      player.iFrameTimer = Math.max(player.iFrameTimer, 0.34);
+      // Smoothly ramp out slow-mo right as the counter-strike unleashes for crisp kinetic impact
+      player.perfectDodgeSlowMo = Math.min(player.perfectDodgeSlowMo, 0.14);
+      if (active) {
+        const dx = active.pos.x - player.pos.x;
+        const dz = active.pos.z - player.pos.z;
+        if (Math.hypot(dx, dz) < 12.5) player.yaw = Math.atan2(dx, dz);
+      }
+      return;
+    }
+
+    player.counterAttackActive = false;
     if (player.comboWindow > 0 && player.comboStep < 3) player.comboStep++;
     else player.comboStep = 1;
 
-    const active = getActiveBoss();
     if (active) {
       const dx = active.pos.x - player.pos.x;
       const dz = active.pos.z - player.pos.z;
-      if (Math.hypot(dx, dz) < 8.2) player.yaw = Math.atan2(dx, dz);
+      const autoAimRange = player.lockedOn ? 11.5 : 8.2;
+      if (Math.hypot(dx, dz) < autoAimRange) player.yaw = Math.atan2(dx, dz);
     }
 
     const step = player.comboStep;
@@ -1959,6 +2090,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const performPlayerSkill = () => {
     if (player.dead || player.skillCooldown > 0) return;
+    player.counterAttackActive = false;
     player.skillCooldown = liveStats.skillCooldown;
     player.attackKind = 'skill';
     player.attackDuration = 0.48;
@@ -1972,8 +2104,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (active) {
       const dx = active.pos.x - player.pos.x;
       const dz = active.pos.z - player.pos.z;
-      if (Math.hypot(dx, dz) < 18.0) player.yaw = Math.atan2(dx, dz);
+      const skillAimRange = player.lockedOn ? 25.0 : 18.0;
+      if (Math.hypot(dx, dz) < skillAimRange) player.yaw = Math.atan2(dx, dz);
     }
+  };
+
+  const toggleBossLockOn = () => {
+    const active = getActiveBoss();
+    if (!active || player.dead) {
+      player.lockedOn = false;
+      return;
+    }
+    player.lockedOn = !player.lockedOn;
+    audio.playLockOnToggle(player.lockedOn);
   };
 
   // Bind all event listeners cleanly with teardown support
@@ -1994,6 +2137,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   const btnDash = document.getElementById('btn-dash')!;
   const btnAttack = document.getElementById('btn-attack')!;
   const btnSkill = document.getElementById('btn-skill')!;
+  const btnLock = document.getElementById('btn-lock');
   const maxJoyRadius = 36;
 
   const unlockAudio = () => {
@@ -2266,6 +2410,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   bindCombatBtn(btnSkill, () => {
     input.skillQueued = true;
   });
+  if (btnLock) {
+    bindCombatBtn(btnLock, () => {
+      toggleBossLockOn();
+    });
+  }
 
   let mouseDragging = false;
   let mouseMoved = false;
@@ -2275,6 +2424,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   listen(canvas, 'mousedown', (ev) => {
     if (menuPaused) return;
     const e = ev as MouseEvent;
+    if (e.button === 1) {
+      e.preventDefault();
+      toggleBossLockOn();
+      return;
+    }
     mouseDragging = true;
     mouseMoved = false;
     mouseLastX = e.clientX;
@@ -2299,6 +2453,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     btnJump.classList.remove('active');
     btnAttack.classList.remove('active');
     btnSkill.classList.remove('active');
+    btnLock?.classList.remove('active');
     if (input.dashHeld && input.dashTouchId === null) {
       releaseDashPress(true);
     } else {
@@ -2389,6 +2544,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (e.code === 'Space') input.jumpQueued = true;
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       beginDashPress();
+    }
+    if (e.code === 'Tab' || e.code === 'KeyR') {
+      if (getActiveBoss() !== null) {
+        e.preventDefault();
+        toggleBossLockOn();
+      }
+      return;
     }
     if (e.code === 'KeyJ') input.attackQueued = true;
     if (e.code === 'KeyK' || e.code === 'KeyQ' || e.code === 'KeyE') input.skillQueued = true;
@@ -3133,10 +3295,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
         if (!bossDeath.bannerShown && t >= 2.45) {
           bossDeath.bannerShown = true;
-          const banner = document.getElementById('victory-banner');
-          const sub = document.getElementById('victory-sub');
-          if (sub) sub.textContent = kurogane.title;
-          banner?.classList.add('visible');
+          showVictoryBanner('kurogane');
         }
 
         const ang = kurogane.yaw + lerp(0.48, 1.35, p);
@@ -3210,10 +3369,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
         if (!bossDeath.bannerShown && t >= 2.4) {
           bossDeath.bannerShown = true;
-          const banner = document.getElementById('victory-banner');
-          const sub = document.getElementById('victory-sub');
-          if (sub) sub.textContent = mizuchi.title;
-          banner?.classList.add('visible');
+          showVictoryBanner('mizuchi');
         }
 
         const ang = mizuchi.yaw + lerp(0.55, 1.45, p);
@@ -3300,8 +3456,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           const r = 3.5 + Math.random() * 4.5;
           vfx.spawnBurst(new THREE.Vector3(bx + Math.cos(a) * r, fy + 5.6 + (Math.random() - 0.5) * 4, bz + Math.sin(a) * r), 0xfef08a, 4, 2.2);
         }
-        if (t > 2.0 && t < 2.12) {
-          audio.playLaserHum();
+        if (!bossDeath.implosionHumDone && t >= 2.0) {
+          bossDeath.implosionHumDone = true;
+          audio.playVaelorDeathImplosion();
         }
 
         const ang = vaelor.yaw + lerp(0.55, 1.35, p);
@@ -3328,7 +3485,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           storyState.worldRestored = true;
 
           audio.playSupernovaExplosion();
-          audio.playVictoryFanfare();
           vfx.triggerShake(0.75);
           vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xffffff, 42, 8.5);
           vfx.spawnBurst(new THREE.Vector3(bx, fy + 5.6, bz), 0xfef08a, 42, 7.6);
@@ -3337,6 +3493,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           if (bossDeath.supernovaFlash) bossDeath.supernovaFlash.visible = true;
           if (bossDeath.supernovaRing1) bossDeath.supernovaRing1.visible = true;
           if (bossDeath.supernovaRing2) bossDeath.supernovaRing2.visible = true;
+        }
+
+        if (!bossDeath.bannerShown && t >= 4.25) {
+          bossDeath.bannerShown = true;
+          audio.playVictoryFanfare();
+          showVictoryBanner('vaelor');
         }
 
         if (bossDeath.supernovaCore) {
@@ -4042,6 +4204,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
 
     if (player.iFrameTimer > 0) player.iFrameTimer = Math.max(0, player.iFrameTimer - dt);
+    if (player.perfectDodgeWindow > 0) {
+      player.perfectDodgeWindow = Math.max(0, player.perfectDodgeWindow - dt);
+    }
     if (player.comboWindow > 0) player.comboWindow = Math.max(0, player.comboWindow - dt);
 
     if (!getActiveBoss() && player.hp < player.maxHp) {
@@ -4077,25 +4242,30 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       player.attackTimer = Math.max(0, player.attackTimer - dt);
       const total = Math.max(0.01, player.attackDuration);
       const prog = clamp(1 - player.attackTimer / total, 0, 1);
+      const isCounterSlash = player.counterAttackActive;
 
       // Sync exact blade-whip moment for audio, slash VFX, and hit detection!
       const vfxTrigger =
         player.attackKind === 'skill'
           ? 0.29
-          : player.comboStep === 3
-            ? 0.32
-            : player.comboStep === 2
-              ? 0.24
-              : 0.25;
+          : isCounterSlash
+            ? 0.24
+            : player.comboStep === 3
+              ? 0.32
+              : player.comboStep === 2
+                ? 0.24
+                : 0.25;
 
       // Smooth forward martial-arts footwork lunge during the strike phase (replaces instant teleport)
-      if (prog >= 0.16 && prog <= 0.48) {
+      if (prog >= 0.14 && prog <= 0.48) {
         attackLungeSpeed =
           player.attackKind === 'skill'
             ? 3.2
-            : player.comboStep === 3
-              ? 8.8
-              : 5.4;
+            : isCounterSlash
+              ? 13.8
+              : player.comboStep === 3
+                ? 8.8
+                : 5.4;
       }
 
       if (!player.attackVfxFired && prog >= vfxTrigger) {
@@ -4105,6 +4275,22 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           vfx.triggerShake(0.22);
           vfx.spawnSlashArc(player.pos, player.yaw, 3.8, 0x38bdf8, 0, 0, 0.26, 1, 1.2);
           vfx.spawnSkillWave(player.pos, player.yaw);
+        } else if (isCounterSlash) {
+          audio.playCounterSlash();
+          vfx.triggerShake(0.24);
+          // Twin crossed Golden-Cyan Aether Flash Counter crescent arcs!
+          vfx.spawnSlashArc(player.pos, player.yaw, 4.1, 0xfde047, 0.22, 0.32, 0.3, 1, 1.28);
+          vfx.spawnSlashArc(player.pos, player.yaw, 3.85, 0x38bdf8, -0.22, -0.32, 0.28, -1, 1.22);
+          vfx.spawnBurst(
+            new THREE.Vector3(
+              player.pos.x + Math.sin(player.yaw) * 1.45,
+              player.pos.y + 0.95,
+              player.pos.z + Math.cos(player.yaw) * 1.45,
+            ),
+            0xfde047,
+            16,
+            2.3,
+          );
         } else {
           const step = player.comboStep;
           audio.playSwordSwing(step);
@@ -4136,16 +4322,21 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         prog >= vfxTrigger &&
         prog <= 0.64
       ) {
-        const range = player.comboStep === 3 ? 4.6 : 3.9;
+        const range = isCounterSlash ? 5.5 : player.comboStep === 3 ? 4.6 : 3.9;
         if (active && Math.hypot(active.pos.x - player.pos.x, active.pos.z - player.pos.z) < range) {
           player.attackHitDone = true;
-          const dmg =
-            player.comboStep === 3
+          const dmg = isCounterSlash
+            ? Math.round(liveStats.comboDamages[2] * 1.45)
+            : player.comboStep === 3
               ? liveStats.comboDamages[2]
               : player.comboStep === 2
                 ? liveStats.comboDamages[1]
                 : liveStats.comboDamages[0];
-          damageBoss(active, dmg, player.comboStep === 3);
+          damageBoss(active, dmg, isCounterSlash || player.comboStep === 3);
+          if (isCounterSlash) {
+            vfx.hitStopTimer = 0.06;
+            vfx.triggerShake(0.28);
+          }
         } else {
           // Check if Kael's sword swing struck a nearby tree trunk
           const fwdX = Math.sin(player.yaw);
@@ -4206,12 +4397,18 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (player.dashCooldown > 0) player.dashCooldown = Math.max(0, player.dashCooldown - dt);
     if (dashCdEl) dashCdEl.style.transform = `scaleY(${player.dashCooldown / CONFIG.DASH_COOLDOWN})`;
 
+    if (player.attackTimer <= 0 && player.counterAttackActive) {
+      player.counterAttackActive = false;
+    }
+
     if (input.dashQueued) {
       input.dashQueued = false;
       if (player.dashCooldown <= 0 && player.stamina >= CONFIG.STAMINA_DASH_COST - 2) {
         player.dashTimer = CONFIG.DASH_DURATION;
         player.dashCooldown = CONFIG.DASH_COOLDOWN;
         player.iFrameTimer = Math.max(player.iFrameTimer, CONFIG.IFRAME_DURATION);
+        // Arm crisp 230ms Perfect Dodge reactive evasion window on fresh dash launch!
+        player.perfectDodgeWindow = 0.23;
         player.stamina = Math.max(0, player.stamina - CONFIG.STAMINA_DASH_COST);
         player.staminaRegenDelay = CONFIG.STAMINA_REGEN_DELAY;
         if (player.stamina <= 0.5) player.staminaExhausted = true;
@@ -4494,6 +4691,70 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.34 * sc;
   }
 
+  const _lockProjVec = new THREE.Vector3();
+
+  function updateLockReticle() {
+    const activeBoss = getActiveBoss();
+    const canLock =
+      activeBoss !== null &&
+      !player.dead &&
+      !openingIntro.active &&
+      !bossIntro.active &&
+      !bossDeath.active &&
+      !sealCutscene.active &&
+      !vaelorUltCinematicActive;
+
+    if (!canLock) {
+      player.lockedOn = false;
+    }
+
+    if (btnLock) {
+      btnLock.classList.toggle('available', canLock);
+      btnLock.classList.toggle('locked', canLock && player.lockedOn);
+    }
+
+    // Update Attack button Counter-Ready visual state
+    const counterReady = player.counterWindow > 0 && !player.dead;
+    btnAttack.classList.toggle('counter-ready', counterReady);
+    if (attackBtnTextEl) {
+      const targetText = counterReady ? 'COUNTER' : 'ATTACK';
+      if (attackBtnTextEl.textContent !== targetText) {
+        attackBtnTextEl.textContent = targetText;
+      }
+    }
+
+    if (!lockReticleEl) return;
+    if (!canLock || !player.lockedOn || !activeBoss) {
+      lockReticleEl.classList.remove('visible');
+      return;
+    }
+
+    const lockY = activeBoss.id === 'vaelor' ? 3.2 : activeBoss.id === 'mizuchi' ? 2.15 : 1.9;
+    _lockProjVec.set(activeBoss.pos.x, activeBoss.pos.y + lockY, activeBoss.pos.z);
+    _lockProjVec.project(camera);
+
+    if (_lockProjVec.z < -1 || _lockProjVec.z > 1) {
+      lockReticleEl.classList.remove('visible');
+      return;
+    }
+
+    const sx = (_lockProjVec.x * 0.5 + 0.5) * lastViewportW;
+    const sy = (-_lockProjVec.y * 0.5 + 0.5) * lastViewportH;
+    lockReticleEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
+
+    const themeCls =
+      activeBoss.id === 'vaelor'
+        ? 'theme-violet'
+        : activeBoss.id === 'mizuchi'
+          ? 'theme-aqua'
+          : 'theme-crimson';
+    if (!lockReticleEl.classList.contains(themeCls)) {
+      lockReticleEl.classList.remove('theme-crimson', 'theme-aqua', 'theme-violet');
+      lockReticleEl.classList.add(themeCls);
+    }
+    lockReticleEl.classList.add('visible');
+  }
+
   function updateCamera(dt: number) {
     const aspect = camera.aspect || 1;
     const portraitFovBoost = aspect < 1.2 ? clamp((1.2 - aspect) * 18, 0, 13) : 0;
@@ -4503,20 +4764,47 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         : player.isSprinting
           ? CONFIG.SPRINT_FOV
           : CONFIG.BASE_FOV;
-    const targetFov = moveFov + portraitFovBoost;
+    const focusZoom = player.perfectDodgeSlowMo > 0 ? -4.2 : 0;
+    const targetFov = moveFov + portraitFovBoost + focusZoom;
     if (Math.abs(camera.fov - targetFov) > 0.05) {
       camera.fov = lerp(camera.fov, targetFov, 1 - Math.exp(-12 * dt));
       camera.updateProjectionMatrix();
     }
 
-    const inBossCombat = getActiveBoss() !== null;
+    const activeBoss = getActiveBoss();
+    const inBossCombat = activeBoss !== null;
+    if (!inBossCombat) player.lockedOn = false;
+
     const targetBonus = inBossCombat ? CONFIG.CAMERA_BOSS_DIST_BONUS : 0;
     camState.combatDistBonus = lerp(camState.combatDistBonus, targetBonus, 1 - Math.exp(-3.8 * dt));
 
+    const manualCamActive = input.camTouchId !== null || mouseDragging;
     if (player.dead) {
       // Slow cinematic orbit & subtle aerial rise framing fallen Kael
       camState.yaw += dt * 0.24;
       camState.pitch = lerp(camState.pitch, 0.38, 1 - Math.exp(-1.6 * dt));
+    } else if (player.lockedOn && activeBoss && !manualCamActive) {
+      // Smooth AAA over-the-shoulder Boss Lock-On tracking (keeps both Kael & Boss crisply framed)
+      const toPX = player.pos.x - activeBoss.pos.x;
+      const toPZ = player.pos.z - activeBoss.pos.z;
+      const horizDist = Math.hypot(toPX, toPZ);
+      if (horizDist > 0.65) {
+        const desiredYaw = Math.atan2(toPX, toPZ) + 0.13;
+        let yawDiff = desiredYaw - camState.yaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        camState.yaw += yawDiff * (1 - Math.exp(-6.8 * dt));
+
+        const bossCenterY =
+          activeBoss.pos.y + (activeBoss.id === 'vaelor' ? 3.1 : activeBoss.id === 'mizuchi' ? 2.1 : 1.85);
+        const elevDiff = bossCenterY - (player.pos.y + CONFIG.CAMERA_LOOK_Y);
+        const desiredPitch = clamp(
+          0.23 - Math.atan2(elevDiff, Math.max(4.5, horizDist)) * 0.45,
+          0.07,
+          0.36,
+        );
+        camState.pitch = lerp(camState.pitch, desiredPitch, 1 - Math.exp(-5.4 * dt));
+      }
     }
 
     const deathCollapseT = player.dead ? clamp(player.deathTimer / 1.5, 0, 1) : 0;
@@ -4524,6 +4812,18 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       CONFIG.CAMERA_LOOK_Y + (camState.combatDistBonus / CONFIG.CAMERA_BOSS_DIST_BONUS) * 0.14;
     const lookY = player.dead ? lerp(baseLookY, 0.58, deathCollapseT) : baseLookY;
     _lookTarget.set(player.pos.x, player.pos.y + lookY, player.pos.z);
+
+    if (player.lockedOn && activeBoss && !player.dead) {
+      const bossLockY =
+        activeBoss.pos.y + (activeBoss.id === 'vaelor' ? 3.0 : activeBoss.id === 'mizuchi' ? 2.0 : 1.75);
+      const leadX = clamp((activeBoss.pos.x - player.pos.x) * 0.32, -3.8, 3.8);
+      const leadZ = clamp((activeBoss.pos.z - player.pos.z) * 0.32, -3.8, 3.8);
+      const leadY = clamp((bossLockY - (player.pos.y + lookY)) * 0.34, -0.75, 1.9);
+      _lookTarget.x += leadX;
+      _lookTarget.y += leadY;
+      _lookTarget.z += leadZ;
+    }
+
     camState.target.lerp(_lookTarget, 1 - Math.exp(-(player.dead ? 5.5 : 14) * dt));
 
     const dirX = Math.cos(camState.pitch) * Math.sin(camState.yaw);
@@ -4971,6 +5271,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     arenaEngagementState.mizuchi = mizuchi.engaged;
     arenaEngagementState.vaelor = vaelor.engaged;
     world.updateBossArenas(dt, elapsed, arenaEngagementState);
+    world.updateWildlife(dt, elapsed, player.pos, nightFactor);
 
     world.shrineRuneRing.rotation.y = elapsed * (kurogane.engaged ? 0.55 : 0.12);
     world.waterRuneRing.rotation.y = -elapsed * (mizuchi.engaged ? 0.65 : 0.14);
@@ -5253,13 +5554,44 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const bossCtx = getBossContext();
     const inVaelorUltBefore =
       vaelor.engaged && !vaelor.dead && vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' && !player.dead;
+
+    // Real-time Perfect Dodge cooldowns, counter window & smooth dual-speed anime slow-motion!
+    if (player.perfectDodgeCooldown > 0) {
+      player.perfectDodgeCooldown = Math.max(0, player.perfectDodgeCooldown - rawDt);
+    }
+    if (player.counterWindow > 0) {
+      player.counterWindow = Math.max(0, player.counterWindow - rawDt);
+    }
+    if (player.perfectDodgeFlashTimer > 0) {
+      player.perfectDodgeFlashTimer = Math.max(0, player.perfectDodgeFlashTimer - rawDt);
+      if (player.perfectDodgeFlashTimer <= 0) {
+        perfectDodgeFlashEl?.classList.remove('visible');
+      }
+    }
+
+    let combatWorldDt = rawDt;
+    let combatPlayerDt = rawDt;
+    if (player.perfectDodgeSlowMo > 0 && !player.dead && !inVaelorUltBefore) {
+      player.perfectDodgeSlowMo = Math.max(0, player.perfectDodgeSlowMo - rawDt);
+      const slowBlend = clamp(player.perfectDodgeSlowMo / 0.25, 0, 1);
+      // Boss & projectiles slow to 0.24x while Kael remains nimble at 0.78x for crisp counter-play
+      combatWorldDt = rawDt * lerp(1.0, 0.24, slowBlend);
+      combatPlayerDt = rawDt * lerp(1.0, 0.78, slowBlend);
+      if (player.perfectDodgeSlowMo <= 0) {
+        perfectDodgeVignetteEl?.classList.remove('active');
+      }
+    } else if (player.perfectDodgeSlowMo > 0) {
+      player.perfectDodgeSlowMo = 0;
+      perfectDodgeVignetteEl?.classList.remove('active');
+    }
+
     if (!inVaelorUltBefore) {
-      updatePlayer(rawDt, elapsed);
+      updatePlayer(combatPlayerDt, elapsed);
     }
     updateVillageInteractions(rawDt);
-    updateKurogane(kurogane, rawDt, elapsed, bossCtx);
-    updateMizuchi(mizuchi, rawDt, elapsed, bossCtx);
-    updateVaelor(vaelor, rawDt, elapsed, bossCtx);
+    updateKurogane(kurogane, combatWorldDt, elapsed, bossCtx);
+    updateMizuchi(mizuchi, combatWorldDt, elapsed, bossCtx);
+    updateVaelor(vaelor, combatWorldDt, elapsed, bossCtx);
 
     const inVaelorUlt =
       vaelor.engaged && !vaelor.dead && vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' && !player.dead;
@@ -5279,8 +5611,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
     }
 
-    vfx.update(rawDt, onProjectileHit);
-    world.updateTrees(rawDt);
+    vfx.update(combatWorldDt, onProjectileHit);
+    world.updateTrees(combatWorldDt);
     if (!bossIntro.active && !bossDeath.active && !openingIntro.active && !sealCutscene.active) {
       if (inVaelorUlt) {
         updateVaelorUltimateCamera(rawDt);
@@ -5288,8 +5620,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         updateCamera(rawDt);
       }
     }
+    updateLockReticle();
     updateVaelorShieldHud();
-    updateAtmosphereAndWorld(rawDt, elapsed);
+    updateAtmosphereAndWorld(combatWorldDt, elapsed);
     renderer.render(scene, camera);
     scheduleNext();
   }
@@ -5311,6 +5644,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       mouseDragging = false;
       resetJoystick();
       shieldHudEl?.classList.remove('visible', 'critical');
+      lockReticleEl?.classList.remove('visible');
     } else {
       clock.getDelta();
       syncViewportSize(true);

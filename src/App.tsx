@@ -357,9 +357,13 @@ export default function App() {
       </div>
 
       {/* Boss Defeated Banner */}
-      <div id="victory-banner">
-        <div id="victory-title">BOSS DEFEATED</div>
-        <div id="victory-sub">KUROGANE · SHRINE WARDEN</div>
+      <div id="victory-banner" className="theme-crimson" role="status" aria-live="polite">
+        <div id="victory-kicker">GUARDIAN VANQUISHED</div>
+        <div id="victory-title">KUROGANE DEFEATED</div>
+        <div id="victory-rule" aria-hidden="true">
+          <span className="victory-rule-gem" />
+        </div>
+        <div id="victory-sub">Shrine Warden · Blade of the Fallen Torii</div>
       </div>
 
       {/* Live 5-Minute Boss Respawn Countdown Indicator (near defeated arena) */}
@@ -405,6 +409,33 @@ export default function App() {
         Skip ⏭
       </button>
 
+      {/* Subtle Anime Edge Focus Vignette & Floating Tag for Perfect Dodge */}
+      <div id="perfect-dodge-vignette" aria-hidden="true" />
+      <div id="perfect-dodge-flash" aria-hidden="true">
+        <span id="perfect-dodge-kicker">AETHER FOCUS</span>
+        <span id="perfect-dodge-label">PERFECT DODGE</span>
+      </div>
+
+      {/* 3D Projected Boss Lock-On Target Reticle */}
+      <div id="lock-reticle" className="theme-crimson" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="54" height="54" fill="none">
+          <g className="lock-outer">
+            <path d="M18 10 L10 10 L10 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M46 10 L54 10 L54 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M10 46 L10 54 L18 54" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M54 46 L54 54 L46 54" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+          </g>
+          <polygon
+            className="lock-inner"
+            points="32,20 44,32 32,44 20,32"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            fill="none"
+          />
+          <circle cx="32" cy="32" r="2.6" fill="currentColor" />
+        </svg>
+      </div>
+
       {/* Left: Virtual Joystick */}
       <div id="joystick-zone">
         <div id="joystick-base">
@@ -414,6 +445,14 @@ export default function App() {
 
       {/* Right: Ergonomic Combat Cluster */}
       <div id="combat-cluster">
+        <div id="btn-lock" className="action-btn" title="Lock-On Target (Tab / R)">
+          <svg className="btn-svg-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="6.5" />
+            <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+            <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
+          </svg>
+          <span className="btn-text">LOCK</span>
+        </div>
         <div id="btn-jump" className="action-btn">
           <span className="btn-icon">▲</span>
           <span className="btn-text">JUMP</span>
@@ -431,7 +470,7 @@ export default function App() {
         </div>
         <div id="btn-attack" className="action-btn">
           <span className="btn-icon">⚔️</span>
-          <span className="btn-text">ATTACK</span>
+          <span id="attack-btn-text" className="btn-text">ATTACK</span>
         </div>
       </div>
 

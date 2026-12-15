@@ -1045,20 +1045,47 @@ body.player-defeat-blur #game-canvas {
 }
 
 #victory-banner {
+  --v-accent: #f43f5e;
+  --v-gold: #f6d57a;
   position: fixed;
-  top: 24%;
+  top: clamp(74px, 16.5vh, 136px);
   left: 50%;
-  transform: translate(-50%, -50%) scale(0.9);
-  padding: 16px 34px;
-  border-radius: 16px;
-  background: linear-gradient(90deg, rgba(15, 23, 42, 0.4), rgba(15, 23, 42, 0.92), rgba(15, 23, 42, 0.4));
-  border-top: 2px solid rgba(250, 204, 21, 0.85);
-  border-bottom: 2px solid rgba(250, 204, 21, 0.85);
+  transform: translate(-50%, -42%) scale(0.96);
+  width: fit-content;
+  min-width: min(290px, 76vw);
+  max-width: min(440px, 88vw);
+  padding: 11px 34px 12px;
+  background: linear-gradient(
+    90deg,
+    rgba(8, 12, 22, 0) 0%,
+    rgba(10, 15, 28, 0.82) 18%,
+    rgba(10, 15, 28, 0.88) 50%,
+    rgba(10, 15, 28, 0.82) 82%,
+    rgba(8, 12, 22, 0) 100%
+  );
   text-align: center;
   z-index: 35;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.5s ease, transform 0.5s ease;
+  transition: opacity 0.42s ease, transform 0.48s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#victory-banner::before,
+#victory-banner::after {
+  content: '';
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(246, 213, 122, 0.52), transparent);
+}
+
+#victory-banner::before {
+  top: 0;
+}
+
+#victory-banner::after {
+  bottom: 0;
 }
 
 #victory-banner.visible {
@@ -1066,20 +1093,70 @@ body.player-defeat-blur #game-canvas {
   transform: translate(-50%, -50%) scale(1);
 }
 
+#victory-banner.theme-crimson {
+  --v-accent: #fda4af;
+}
+
+#victory-banner.theme-aqua {
+  --v-accent: #7dd3fc;
+}
+
+#victory-banner.theme-violet {
+  --v-accent: #e9d5ff;
+}
+
+#victory-kicker {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--v-accent);
+  opacity: 0.92;
+  margin-bottom: 3px;
+}
+
 #victory-title {
-  font-size: clamp(22px, 5vw, 36px);
-  font-weight: 900;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(16px, 2.7vw, 22px);
+  font-weight: 700;
   letter-spacing: 0.16em;
-  color: #fde047;
-  text-shadow: 0 0 18px rgba(250, 204, 21, 0.85);
+  line-height: 1.15;
+  color: #fef9e7;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.72), 0 0 14px rgba(246, 213, 122, 0.26);
+  white-space: nowrap;
+}
+
+#victory-rule {
+  position: relative;
+  width: 0%;
+  max-width: 240px;
+  height: 1px;
+  margin: 7px auto 6px;
+  background: linear-gradient(90deg, transparent, var(--v-gold), transparent);
+  transition: width 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.12s;
+}
+
+#victory-banner.visible #victory-rule {
+  width: 78%;
+}
+
+.victory-rule-gem {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  background: var(--v-gold);
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: 0 0 6px rgba(246, 213, 122, 0.65);
 }
 
 #victory-sub {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #e2e8f0;
-  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #cbd5e1;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
 }
 
 #rematch-btn {
@@ -1194,6 +1271,20 @@ body.player-defeat-blur #game-canvas {
   letter-spacing: 0.06em;
 }
 
+#btn-attack.counter-ready {
+  background: radial-gradient(circle at 35% 30%, rgba(245, 158, 11, 0.92), rgba(14, 116, 144, 0.9));
+  border-color: rgba(254, 240, 138, 0.98);
+  box-shadow:
+    0 0 22px rgba(250, 204, 21, 0.72),
+    0 0 10px rgba(56, 189, 248, 0.55),
+    inset 0 0 12px rgba(255, 255, 255, 0.32);
+  transform: scale(1.06);
+}
+
+#btn-attack.counter-ready.active {
+  transform: scale(0.92);
+}
+
 #btn-skill {
   right: 82px;
   bottom: 66px;
@@ -1226,6 +1317,149 @@ body.player-defeat-blur #game-canvas {
   width: 58px;
   height: 58px;
   font-size: 9px;
+}
+
+#btn-lock {
+  right: 78px;
+  bottom: 132px;
+  width: 48px;
+  height: 48px;
+  font-size: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  border-color: rgba(148, 163, 184, 0.45);
+  color: #e2e8f0;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.84);
+  transition: opacity 0.22s ease, transform 0.2s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#btn-lock.available {
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+
+#btn-lock.locked {
+  background: radial-gradient(circle at 35% 30%, rgba(245, 158, 11, 0.85), rgba(30, 41, 59, 0.92));
+  border-color: rgba(254, 240, 138, 0.96);
+  color: #fef9c3;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.55);
+}
+
+#btn-lock .btn-svg-icon {
+  margin-bottom: 1px;
+}
+
+/* =========================================================================
+   PERFECT DODGE FOCUS VIGNETTE, TAG & 3D PROJECTED LOCK-ON RETICLE
+   ========================================================================= */
+#perfect-dodge-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 22;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(56, 189, 248, 0) 56%,
+    rgba(56, 189, 248, 0.22) 86%,
+    rgba(250, 204, 21, 0.26) 100%
+  );
+  transition: opacity 0.16s ease-out;
+}
+
+#perfect-dodge-vignette.active {
+  opacity: 1;
+}
+
+#perfect-dodge-flash {
+  position: fixed;
+  top: clamp(92px, 21vh, 175px);
+  left: 50%;
+  transform: translate(-50%, -6px) scale(0.94);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  z-index: 33;
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#perfect-dodge-flash.visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+#perfect-dodge-kicker {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.3em;
+  color: #7dd3fc;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
+}
+
+#perfect-dodge-label {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(14px, 2.2vw, 18px);
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #fef08a;
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.85),
+    0 0 16px rgba(56, 189, 248, 0.65);
+}
+
+#lock-reticle {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 54px;
+  height: 54px;
+  margin-left: -27px;
+  margin-top: -27px;
+  pointer-events: none;
+  z-index: 23;
+  opacity: 0;
+  color: #fde047;
+  filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.6));
+  transition: opacity 0.14s ease;
+  will-change: transform, opacity;
+}
+
+#lock-reticle.visible {
+  opacity: 0.94;
+}
+
+#lock-reticle.theme-crimson {
+  color: #fda4af;
+  filter: drop-shadow(0 0 7px rgba(244, 63, 94, 0.72));
+}
+
+#lock-reticle.theme-aqua {
+  color: #7dd3fc;
+  filter: drop-shadow(0 0 7px rgba(56, 189, 248, 0.72));
+}
+
+#lock-reticle.theme-violet {
+  color: #f0abfc;
+  filter: drop-shadow(0 0 7px rgba(192, 132, 252, 0.76));
+}
+
+#lock-reticle .lock-inner {
+  transform-origin: 32px 32px;
+  animation: lockReticleSpin 5.5s linear infinite;
+}
+
+@keyframes lockReticleSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .cooldown-overlay {

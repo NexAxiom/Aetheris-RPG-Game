@@ -124,7 +124,7 @@ export const PATH_POLYLINES: [number, number][][] = [
   [[-86, 86], [-102, 100], [-116, 112]],
 ];
 
-export const DAY_CYCLE_DURATION_SEC = 480; // 8 real minutes for a full natural Day -> Sunset -> Night -> Dawn cycle
+export const DAY_CYCLE_DURATION_SEC = 1320; // 22 real minutes for a relaxed, natural Day -> Sunset -> Night -> Dawn cycle
 
 export const ATMOSPHERE = {
   dawn: {
