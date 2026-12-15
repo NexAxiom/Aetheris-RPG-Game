@@ -17,6 +17,12 @@ interface CharacterMenuProps {
   onClose: () => void;
 }
 
+interface StatDiff {
+  label: string;
+  current: string;
+  next?: string;
+}
+
 export function CharacterMenu({
   open,
   snapshot,
@@ -83,86 +89,87 @@ export function CharacterMenu({
 
   const talents: {
     key: TalentKey;
+    shortLabel: string;
     category: string;
     name: string;
     level: number;
     cost: number | null;
     summary: string;
-    metrics: { label: string; value: string }[];
+    metrics: StatDiff[];
   }[] = [
     {
       key: 'normal',
+      shortLabel: 'Blade',
       category: 'Normal Attack',
       name: 'Azure Blade Art',
       level: snapshot.talents.normalAttackLevel,
       cost: getTalentUpgradeCost('normal', snapshot.talents.normalAttackLevel),
       summary:
-        'Performs 3 rapid katana strikes. Each rank sharpens combo damage by +3.5% for crisper duels without breaking balance.',
+        '3 rapid katana strikes. Each rank sharpens combo damage by +3.5% for crisper duels.',
       metrics: [
         {
           label: '1st Hit Damage',
-          value: nextNormalStats
-            ? `${snapshot.comboDamages[0]} → ${nextNormalStats.comboDamages[0]}`
-            : `${snapshot.comboDamages[0]}`,
+          current: `${snapshot.comboDamages[0]}`,
+          next: nextNormalStats ? `${nextNormalStats.comboDamages[0]}` : undefined,
         },
         {
           label: '2nd Hit Damage',
-          value: nextNormalStats
-            ? `${snapshot.comboDamages[1]} → ${nextNormalStats.comboDamages[1]}`
-            : `${snapshot.comboDamages[1]}`,
+          current: `${snapshot.comboDamages[1]}`,
+          next: nextNormalStats ? `${nextNormalStats.comboDamages[1]}` : undefined,
         },
         {
-          label: '3rd Hit Finisher (Crit)',
-          value: nextNormalStats
-            ? `${snapshot.comboDamages[2]} → ${nextNormalStats.comboDamages[2]}`
-            : `${snapshot.comboDamages[2]}`,
+          label: '3rd Hit Finisher',
+          current: `${snapshot.comboDamages[2]}`,
+          next: nextNormalStats ? `${nextNormalStats.comboDamages[2]}` : undefined,
         },
       ],
     },
     {
       key: 'skill',
+      shortLabel: 'Skill',
       category: 'Skill Attack',
       name: 'Aether Crescent Wave',
       level: snapshot.talents.skillAttackLevel,
       cost: getTalentUpgradeCost('skill', snapshot.talents.skillAttackLevel),
       summary:
-        'Releases a piercing Aether wave that shatters enemy guards. Each rank raises wave damage by +4% and trims cooldown slightly.',
+        'Unleashes a piercing Aether wave that shatters enemy guards. Each rank adds +4% damage and trims cooldown.',
       metrics: [
         {
           label: 'Wave Damage',
-          value: nextSkillStats
-            ? `${snapshot.skillDamage} → ${nextSkillStats.skillDamage}`
-            : `${snapshot.skillDamage}`,
+          current: `${snapshot.skillDamage}`,
+          next: nextSkillStats ? `${nextSkillStats.skillDamage}` : undefined,
         },
         {
           label: 'Cooldown',
-          value: nextSkillStats
-            ? `${snapshot.skillCooldown.toFixed(2)}s → ${nextSkillStats.skillCooldown.toFixed(2)}s`
-            : `${snapshot.skillCooldown.toFixed(2)}s`,
+          current: `${snapshot.skillCooldown.toFixed(2)}s`,
+          next: nextSkillStats ? `${nextSkillStats.skillCooldown.toFixed(2)}s` : undefined,
         },
-        { label: 'Special Effect', value: 'Guard Break' },
+        { label: 'Effect', current: 'Guard Break' },
       ],
     },
     {
       key: 'health',
+      shortLabel: 'Vitality',
       category: 'Health',
       name: 'Sanctuary Vitality',
       level: snapshot.talents.healthLevel,
       cost: getTalentUpgradeCost('health', snapshot.talents.healthLevel),
       summary:
-        'Fortifies life force and combat stamina up to 150 Max HP (+50 HP total across Lv. 1–10) while keeping boss fights tense and fair.',
+        'Fortifies life force and combat stamina up to 150 Max HP (+50 HP across Lv. 1–10).',
       metrics: [
         {
           label: 'Maximum Health',
-          value: nextHealthStats ? `${snapshot.maxHp} → ${nextHealthStats.maxHp} HP` : `${snapshot.maxHp} HP`,
+          current: `${snapshot.maxHp} HP`,
+          next: nextHealthStats ? `${nextHealthStats.maxHp} HP` : undefined,
         },
         {
           label: 'Current Health',
-          value: `${snapshot.hp} / ${snapshot.maxHp}`,
+          current: `${snapshot.hp} / ${snapshot.maxHp}`,
         },
         {
           label: 'Maximum Stamina',
-          value: nextHealthStats ? `${snapshot.maxStamina} → ${nextHealthStats.maxStamina}` : `${snapshot.maxStamina}`,
+          current: `${snapshot.maxStamina}`,
+          next: nextHealthStats ? `${nextHealthStats.maxStamina}` : undefined,
         },
       ],
     },
@@ -172,6 +179,29 @@ export function CharacterMenu({
   const weaponUpgradeCost = getWeaponUpgradeCost(snapshot.weaponLevel);
   const canAffordTalent = activeTalent.cost !== null && snapshot.gold >= activeTalent.cost;
   const canAffordWeapon = weaponUpgradeCost !== null && snapshot.gold >= weaponUpgradeCost;
+
+  const weaponMetrics: StatDiff[] = [
+    {
+      label: 'Forged ATK Bonus',
+      current: `+${snapshot.weaponAtkBonus}`,
+      next: nextWeaponStats ? `+${nextWeaponStats.weaponAtkBonus}` : undefined,
+    },
+    {
+      label: '1st Strike Damage',
+      current: `${snapshot.comboDamages[0]}`,
+      next: nextWeaponStats ? `${nextWeaponStats.comboDamages[0]}` : undefined,
+    },
+    {
+      label: 'Finisher Crit DMG',
+      current: `${snapshot.comboDamages[2]}`,
+      next: nextWeaponStats ? `${nextWeaponStats.comboDamages[2]}` : undefined,
+    },
+    {
+      label: 'Skill Wave Power',
+      current: `${snapshot.skillDamage}`,
+      next: nextWeaponStats ? `${nextWeaponStats.skillDamage}` : undefined,
+    },
+  ];
 
   const handleTabChange = (tab: CharacterMenuTab) => {
     setActiveTab(tab);
@@ -187,7 +217,7 @@ export function CharacterMenu({
       });
     } else if (res.reason === 'insufficient_gold' && res.cost) {
       setFeedback({
-        text: `Need ${(res.cost - snapshot.gold).toLocaleString()} more Gold — defeat Guardians to earn Gold`,
+        text: `Need ${(res.cost - snapshot.gold).toLocaleString()} more Gold — defeat Guardians`,
         tone: 'warn',
       });
     } else if (res.reason === 'max_level') {
@@ -204,7 +234,7 @@ export function CharacterMenu({
       });
     } else if (res.reason === 'insufficient_gold' && res.cost) {
       setFeedback({
-        text: `Need ${(res.cost - snapshot.gold).toLocaleString()} more Gold — defeat Guardians to earn Gold`,
+        text: `Need ${(res.cost - snapshot.gold).toLocaleString()} more Gold — defeat Guardians`,
         tone: 'warn',
       });
     } else if (res.reason === 'max_level') {
@@ -219,6 +249,11 @@ export function CharacterMenu({
     (snapshot.talents.skillAttackLevel - 1) +
     (snapshot.talents.healthLevel - 1);
 
+  const shardCount =
+    (snapshot.shards.ember ? 1 : 0) +
+    (snapshot.shards.tide ? 1 : 0) +
+    (snapshot.shards.eclipse ? 1 : 0);
+
   return (
     <div
       id="character-menu-overlay"
@@ -229,14 +264,30 @@ export function CharacterMenu({
       onTouchStart={(e) => e.stopPropagation()}
     >
       <div className="char-menu-shell">
-        {/* Top Bar: Clean 2-zone header with live Gold balance */}
+        {/* Top RPG Header: Crest + Title + Gold Balance + Close */}
         <header className="char-menu-header">
           <div className="char-menu-brand">
-            <span className="char-menu-title">Character</span>
+            <span className="char-header-crest" aria-hidden="true">
+              <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
+                <polygon
+                  points="14,2 26,14 14,26 2,14"
+                  stroke="#f6d57a"
+                  strokeWidth="1.5"
+                  fill="rgba(16, 24, 42, 0.9)"
+                />
+                <polygon points="14,7 18.5,14 14,21 9.5,14" fill="#7dd3fc" />
+                <circle cx="14" cy="14" r="2" fill="#fffbeb" />
+              </svg>
+            </span>
+            <span className="char-menu-title">Kael</span>
             <span className="char-menu-sep" aria-hidden="true">
               ·
             </span>
-            <span className="char-menu-subtitle">Kael — Aether Wanderer</span>
+            <span className="char-menu-rank tabular-nums">Rank {heroPowerLevel}</span>
+            <span className="char-menu-sep char-hide-compact" aria-hidden="true">
+              ·
+            </span>
+            <span className="char-menu-subtitle char-hide-compact">Aether Wanderer</span>
           </div>
 
           <div className="char-menu-header-right">
@@ -256,17 +307,17 @@ export function CharacterMenu({
               onClick={onClose}
               aria-label="Close Character Menu"
             >
-              <span>Close</span>
-              <span className="char-menu-close-x" aria-hidden="true">
-                ✕
-              </span>
+              <span className="char-close-label">Close</span>
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M5 5l10 10M15 5L5 15" />
+              </svg>
             </button>
           </div>
         </header>
 
-        {/* Main 3-Column Stage: Left Tabs | Center 3D Character | Right Details & Status */}
+        {/* Main 3-Column RPG Stage: Sleek Left Nav | 3D Hero Showcase | Right Inspector */}
         <div className="char-menu-body">
-          {/* Left Rail: Character / Talents / Weapon Navigation */}
+          {/* Left RPG Navigation Rail (clean, zero duplicate clutter) */}
           <nav className="char-menu-nav" aria-label="Character Sections">
             <button
               type="button"
@@ -274,10 +325,10 @@ export function CharacterMenu({
               onClick={() => handleTabChange('character')}
             >
               <svg className="char-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <circle cx="12" cy="8" r="4" />
-                <path d="M5 20c0-3.8 3.1-6.5 7-6.5s7 2.7 7 6.5" strokeLinecap="round" />
+                <circle cx="12" cy="8" r="3.8" />
+                <path d="M5.5 19.5c0-3.5 2.9-6 6.5-6s6.5 2.5 6.5 6" strokeLinecap="round" />
               </svg>
-              <span>Character</span>
+              <span>Overview</span>
             </button>
 
             <button
@@ -286,7 +337,7 @@ export function CharacterMenu({
               onClick={() => handleTabChange('talents')}
             >
               <svg className="char-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M12 3l2.6 6.2L21 12l-6.4 2.8L12 21l-2.6-6.2L3 12l6.4-2.8L12 3z" strokeLinejoin="round" />
+                <path d="M12 3l2.5 6.3L21 12l-6.5 2.7L12 21l-2.5-6.3L3 12l6.5-2.7L12 3z" strokeLinejoin="round" />
               </svg>
               <span>Talents</span>
             </button>
@@ -306,199 +357,198 @@ export function CharacterMenu({
               <span>Weapon</span>
             </button>
 
-            <div className="char-nav-divider" />
-
-            {/* Always-Visible Compact Live Character Status Summary */}
-            <div className="char-nav-status-summary">
-              <div className="char-nav-summary-label">Status</div>
-              <div className="char-nav-summary-row">
-                <span>HP</span>
-                <strong className="tabular-nums">
-                  {snapshot.hp}/{snapshot.maxHp}
-                </strong>
+            <div className="char-nav-footer-emblem" aria-hidden="true">
+              <div className="char-nav-rule" />
+              <div className="char-nav-shards-mini">
+                <span className={`char-mini-gem ember ${snapshot.shards.ember ? 'lit' : ''}`} />
+                <span className={`char-mini-gem tide ${snapshot.shards.tide ? 'lit' : ''}`} />
+                <span className={`char-mini-gem eclipse ${snapshot.shards.eclipse ? 'lit' : ''}`} />
               </div>
-              <div className="char-nav-summary-row">
-                <span>ATK</span>
-                <strong className="tabular-nums">{snapshot.comboDamages[0]}</strong>
-              </div>
-              <div className="char-nav-summary-row">
-                <span>Skill</span>
-                <strong className="tabular-nums">{snapshot.skillDamage}</strong>
-              </div>
-              <div className="char-nav-summary-row">
-                <span>Gold</span>
-                <strong className="tabular-nums char-gold-text">{snapshot.gold.toLocaleString()}</strong>
-              </div>
+              <div className="char-nav-shard-count tabular-nums">{shardCount} / 3 Shards</div>
             </div>
           </nav>
 
-          {/* Center Focal Anchor: Interactive 3D Hero Stage */}
+          {/* Center Focal Anchor: Live 3D Hero Stage */}
           <section className="char-menu-stage" aria-label="Character Visual Showcase">
             <div className="char-stage-glow" aria-hidden="true" />
+            <div className="char-stage-pedestal-ring" aria-hidden="true" />
             <CharacterPreview3D activeTab={activeTab} />
             <div className="char-stage-caption">
-              <div className="char-stage-name">Kael</div>
+              <div className="char-stage-name">
+                {activeTab === 'weapon' ? snapshot.weaponName : 'Kael'}
+              </div>
               <div className="char-stage-meta">
-                <span>Rank {heroPowerLevel}</span>
-                <span aria-hidden="true">·</span>
-                <span>Aether Blade</span>
+                <span>{activeTab === 'weapon' ? `Lv. ${snapshot.weaponLevel} Katana` : 'Aether Blade'}</span>
                 <span aria-hidden="true">·</span>
                 <span>Drag to rotate</span>
               </div>
             </div>
           </section>
 
-          {/* Right Inspector Panel: Active Section + Full Status */}
-          <aside className="char-menu-inspector">
+          {/* Right RPG Inspector Panel: Scrollable Details + Pinned Action Footer */}
+          <aside
+            className="char-menu-inspector"
+            onTouchMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
             {activeTab === 'character' && (
-              <div className="char-panel-content">
+              <div className="char-inspector-scroll">
                 <div className="char-inspector-head">
-                  <div>
-                    <h2 className="char-inspector-name">Kael</h2>
-                    <div className="char-inspector-meta">
-                      <span>Power Rank {heroPowerLevel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Aether Wanderer</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Katana</span>
-                    </div>
+                  <div className="char-inspector-kicker">Character Overview</div>
+                  <h2 className="char-inspector-name">Kael</h2>
+                  <div className="char-inspector-meta">
+                    <span className="tabular-nums">Power Rank {heroPowerLevel}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Katana</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{snapshot.totalBossKills} Vanquished</span>
                   </div>
                 </div>
 
-                <div className="char-hp-block">
-                  <div className="char-hp-row">
-                    <span>Vitality</span>
-                    <span className="char-hp-val tabular-nums">
-                      {snapshot.hp} / {snapshot.maxHp}
+                {/* Sculpted RPG Vitality Bar */}
+                <div className="char-vital-block">
+                  <div className="char-vital-row">
+                    <span className="char-vital-label">Vitality</span>
+                    <span className="char-vital-val tabular-nums">
+                      {snapshot.hp} <span className="char-vital-max">/ {snapshot.maxHp}</span>
                     </span>
                   </div>
-                  <div className="char-progress-track">
-                    <div className="char-progress-fill hp" style={{ width: `${hpPct}%` }} />
+                  <div className="char-rpg-bar-track">
+                    <div className="char-rpg-bar-fill hp" style={{ width: `${hpPct}%` }} />
                   </div>
                 </div>
 
-                <div className="char-section-heading">Character Status</div>
-                <div className="char-stat-list">
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Max Health</span>
-                    <span className="char-stat-value tabular-nums">{snapshot.maxHp}</span>
+                {/* Compact 2x2 RPG Core Attributes Grid */}
+                <div className="char-section-heading">
+                  <span>Core Attributes</span>
+                  <span className="char-heading-line" aria-hidden="true" />
+                </div>
+                <div className="char-attr-grid">
+                  <div className="char-attr-cell">
+                    <span className="char-attr-label">Max HP</span>
+                    <strong className="char-attr-val tabular-nums">{snapshot.maxHp}</strong>
                   </div>
+                  <div className="char-attr-cell">
+                    <span className="char-attr-label">Base ATK</span>
+                    <strong className="char-attr-val tabular-nums">{snapshot.comboDamages[0]}</strong>
+                  </div>
+                  <div className="char-attr-cell">
+                    <span className="char-attr-label">Skill Wave</span>
+                    <strong className="char-attr-val tabular-nums">{snapshot.skillDamage}</strong>
+                  </div>
+                  <div className="char-attr-cell">
+                    <span className="char-attr-label">Stamina</span>
+                    <strong className="char-attr-val tabular-nums">{snapshot.maxStamina}</strong>
+                  </div>
+                </div>
+
+                <div className="char-stat-list compact">
                   <div className="char-stat-row">
-                    <span className="char-stat-label">Normal Attack Combo</span>
+                    <span className="char-stat-label">Combo Strikes</span>
                     <span className="char-stat-value tabular-nums">
                       {snapshot.comboDamages[0]} · {snapshot.comboDamages[1]} · {snapshot.comboDamages[2]}
                     </span>
                   </div>
                   <div className="char-stat-row">
-                    <span className="char-stat-label">Skill Attack Power</span>
-                    <span className="char-stat-value tabular-nums">{snapshot.skillDamage}</span>
-                  </div>
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Stamina</span>
-                    <span className="char-stat-value tabular-nums">
-                      {snapshot.stamina} / {snapshot.maxStamina}
-                    </span>
-                  </div>
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Equipped Weapon</span>
+                    <span className="char-stat-label">Equipped Blade</span>
                     <span className="char-stat-value">
-                      {snapshot.weaponName} · Lv. {snapshot.weaponLevel}
+                      {snapshot.weaponName} <em className="char-gold-inline tabular-nums">Lv.{snapshot.weaponLevel}</em>
                     </span>
                   </div>
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Guardians Vanquished</span>
-                    <span className="char-stat-value tabular-nums">{snapshot.totalBossKills}</span>
+                </div>
+
+                {/* Reclaimed Elemental Shards */}
+                <div className="char-section-heading">
+                  <span>Reclaimed Shards</span>
+                  <span className="char-heading-line" aria-hidden="true" />
+                </div>
+                <div className="char-shards-row">
+                  <div className={`char-shard-item ember ${snapshot.shards.ember ? 'lit' : ''}`}>
+                    <span className="char-shard-diamond" aria-hidden="true" />
+                    <span>Ember</span>
+                  </div>
+                  <div className={`char-shard-item tide ${snapshot.shards.tide ? 'lit' : ''}`}>
+                    <span className="char-shard-diamond" aria-hidden="true" />
+                    <span>Tide</span>
+                  </div>
+                  <div className={`char-shard-item eclipse ${snapshot.shards.eclipse ? 'lit' : ''}`}>
+                    <span className="char-shard-diamond" aria-hidden="true" />
+                    <span>Eclipse</span>
                   </div>
                 </div>
-
-                <div className="char-section-heading">Reclaimed Shards</div>
-                <div className="char-shards-line">
-                  <span className={snapshot.shards.ember ? 'shard-lit ember' : 'shard-dim'}>
-                    Ember {snapshot.shards.ember ? '✓' : '—'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className={snapshot.shards.tide ? 'shard-lit tide' : 'shard-dim'}>
-                    Tide {snapshot.shards.tide ? '✓' : '—'}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className={snapshot.shards.eclipse ? 'shard-lit eclipse' : 'shard-dim'}>
-                    Eclipse {snapshot.shards.eclipse ? '✓' : '—'}
-                  </span>
-                </div>
-
-                <p className="char-lore-text">
-                  Defeat the Guardians of Aetheris to earn Gold Coins and forge stronger blade arts, vitality, and katana steel.
-                </p>
               </div>
             )}
 
             {activeTab === 'talents' && (
-              <div className="char-panel-content">
-                <div className="char-inspector-head">
-                  <div>
-                    <h2 className="char-inspector-name">Combat Talents</h2>
-                    <div className="char-inspector-meta">
-                      <span>Normal Lv. {snapshot.talents.normalAttackLevel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Skill Lv. {snapshot.talents.skillAttackLevel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Health Lv. {snapshot.talents.healthLevel}</span>
+              <>
+                <div className="char-inspector-scroll">
+                  <div className="char-inspector-head">
+                    <div className="char-inspector-kicker">Combat Arts</div>
+                    <h2 className="char-inspector-name">Talents</h2>
+                  </div>
+
+                  {/* Compact 3-Column Horizontal Talent Switcher */}
+                  <div className="char-talent-tabs" role="tablist" aria-label="Talents">
+                    {talents.map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={selectedTalent === t.key}
+                        className={`char-talent-tab ${selectedTalent === t.key ? 'active' : ''}`}
+                        onClick={() => {
+                          setSelectedTalent(t.key);
+                          setFeedback(null);
+                        }}
+                      >
+                        <span className="char-talent-tab-name">{t.shortLabel}</span>
+                        <span className="char-talent-tab-lv tabular-nums">Lv.{t.level}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="char-detail-block">
+                    <div className="char-detail-header">
+                      <div>
+                        <div className="char-detail-kicker">{activeTalent.category}</div>
+                        <div className="char-detail-title">{activeTalent.name}</div>
+                      </div>
+                      <span className="char-detail-level tabular-nums">
+                        Lv. {activeTalent.level} / {MAX_TALENT_LEVEL}
+                      </span>
+                    </div>
+                    <p className="char-detail-desc">{activeTalent.summary}</p>
+
+                    <div className="char-stat-list compact">
+                      {activeTalent.metrics.map((m) => (
+                        <div key={m.label} className="char-stat-row">
+                          <span className="char-stat-label">{m.label}</span>
+                          <span className="char-stat-value tabular-nums">
+                            {m.current}
+                            {m.next && (
+                              <>
+                                <span className="char-stat-arrow" aria-hidden="true">→</span>
+                                <span className="char-stat-next">{m.next}</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 </div>
 
-                <div className="char-talent-selector" role="tablist" aria-label="Talents">
-                  {talents.map((t) => (
-                    <button
-                      key={t.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={selectedTalent === t.key}
-                      className={`char-talent-item ${selectedTalent === t.key ? 'active' : ''}`}
-                      onClick={() => {
-                        setSelectedTalent(t.key);
-                        setFeedback(null);
-                      }}
-                    >
-                      <div className="char-talent-item-top">
-                        <span className="char-talent-category">{t.category}</span>
-                        <span className="char-talent-lv tabular-nums">
-                          Lv. {t.level} / {MAX_TALENT_LEVEL}
-                        </span>
-                      </div>
-                      <div className="char-talent-name">{t.name}</div>
-                    </button>
-                  ))}
-                </div>
-
-                <div className="char-detail-block">
-                  <div className="char-detail-header">
-                    <span className="char-detail-title">{activeTalent.name}</span>
-                    <span className="char-detail-level tabular-nums">
-                      Lv. {activeTalent.level} / {MAX_TALENT_LEVEL}
-                    </span>
-                  </div>
-                  <p className="char-detail-desc">{activeTalent.summary}</p>
-                  <div className="char-stat-list compact">
-                    {activeTalent.metrics.map((m) => (
-                      <div key={m.label} className="char-stat-row">
-                        <span className="char-stat-label">{m.label}</span>
-                        <span className="char-stat-value tabular-nums">{m.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
+                {/* Pinned Bottom Upgrade Footer */}
                 <div className="char-upgrade-footer">
                   <div className="char-upgrade-meta">
-                    <span>
+                    <span className="tabular-nums">
                       {activeTalent.cost !== null
-                        ? `Rank Lv. ${activeTalent.level} → Lv. ${activeTalent.level + 1}`
+                        ? `Lv. ${activeTalent.level} → Lv. ${activeTalent.level + 1}`
                         : 'Mastery Reached'}
                     </span>
                     {activeTalent.cost !== null && (
                       <span className={`tabular-nums ${canAffordTalent ? 'char-gold-text' : 'char-warn-text'}`}>
-                        Cost: {activeTalent.cost.toLocaleString()} Gold
+                        {activeTalent.cost.toLocaleString()} Gold
                       </span>
                     )}
                   </div>
@@ -508,98 +558,87 @@ export function CharacterMenu({
                     onClick={handleUpgradeTalentClick}
                   >
                     {activeTalent.cost === null
-                      ? 'Max Talent Level'
+                      ? 'Max Talent Rank'
                       : canAffordTalent
-                        ? `Upgrade Talent · ${activeTalent.cost.toLocaleString()} Gold`
+                        ? `Upgrade Talent`
                         : `Need ${activeTalent.cost.toLocaleString()} Gold`}
                   </button>
                   {feedback && (
                     <div className={`char-upgrade-notice ${feedback.tone}`}>{feedback.text}</div>
                   )}
                 </div>
-              </div>
+              </>
             )}
 
             {activeTab === 'weapon' && (
-              <div className="char-panel-content">
-                <div className="char-inspector-head">
-                  <div>
+              <>
+                <div className="char-inspector-scroll">
+                  <div className="char-inspector-head">
+                    <div className="char-inspector-kicker">Equipped Katana</div>
                     <h2 className="char-inspector-name">{snapshot.weaponName}</h2>
                     <div className="char-inspector-meta">
                       <span>Katana</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Equipped</span>
                       <span aria-hidden="true">·</span>
                       <span className="char-stars" aria-label="4 star rarity">
                         ★★★★☆
                       </span>
                     </div>
                   </div>
+
+                  {/* Sculpted Antique-Gold Weapon Level Bar */}
+                  <div className="char-vital-block">
+                    <div className="char-vital-row">
+                      <span className="char-vital-label">Forge Level</span>
+                      <span className="char-vital-val gold tabular-nums">
+                        Lv. {snapshot.weaponLevel} <span className="char-vital-max">/ {snapshot.weaponMaxLevel}</span>
+                      </span>
+                    </div>
+                    <div className="char-rpg-bar-track">
+                      <div className="char-rpg-bar-fill weapon" style={{ width: `${weaponPct}%` }} />
+                    </div>
+                  </div>
+
+                  <div className="char-section-heading">
+                    <span>Blade Attributes</span>
+                    <span className="char-heading-line" aria-hidden="true" />
+                  </div>
+                  <div className="char-stat-list compact">
+                    {weaponMetrics.map((m) => (
+                      <div key={m.label} className="char-stat-row">
+                        <span className="char-stat-label">{m.label}</span>
+                        <span className="char-stat-value tabular-nums">
+                          {m.current}
+                          {m.next && (
+                            <>
+                              <span className="char-stat-arrow" aria-hidden="true">→</span>
+                              <span className="char-stat-next">{m.next}</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="char-section-heading">
+                    <span>Passive · Celestial Edge</span>
+                    <span className="char-heading-line" aria-hidden="true" />
+                  </div>
+                  <p className="char-lore-text">
+                    Each forge rank sharpens the blade by +0.65 Base ATK (up to +12.4 ATK at Lv. 20), empowering strikes and Aether Waves.
+                  </p>
                 </div>
 
-                <div className="char-hp-block">
-                  <div className="char-hp-row">
-                    <span>Weapon Level</span>
-                    <span className="char-hp-val gold tabular-nums">
-                      Lv. {snapshot.weaponLevel} / {snapshot.weaponMaxLevel}
-                    </span>
-                  </div>
-                  <div className="char-progress-track">
-                    <div className="char-progress-fill weapon" style={{ width: `${weaponPct}%` }} />
-                  </div>
-                </div>
-
-                <div className="char-section-heading">Weapon Attributes</div>
-                <div className="char-stat-list">
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Forged ATK Bonus</span>
-                    <span className="char-stat-value tabular-nums">
-                      {nextWeaponStats
-                        ? `+${snapshot.weaponAtkBonus} → +${nextWeaponStats.weaponAtkBonus}`
-                        : `+${snapshot.weaponAtkBonus}`}
-                    </span>
-                  </div>
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">1st Strike Damage</span>
-                    <span className="char-stat-value tabular-nums">
-                      {nextWeaponStats
-                        ? `${snapshot.comboDamages[0]} → ${nextWeaponStats.comboDamages[0]}`
-                        : `${snapshot.comboDamages[0]}`}
-                    </span>
-                  </div>
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Finisher Critical DMG</span>
-                    <span className="char-stat-value tabular-nums">
-                      {nextWeaponStats
-                        ? `${snapshot.comboDamages[2]} → ${nextWeaponStats.comboDamages[2]}`
-                        : `${snapshot.comboDamages[2]}`}
-                    </span>
-                  </div>
-                  <div className="char-stat-row">
-                    <span className="char-stat-label">Skill Wave Power</span>
-                    <span className="char-stat-value tabular-nums">
-                      {nextWeaponStats
-                        ? `${snapshot.skillDamage} → ${nextWeaponStats.skillDamage}`
-                        : `${snapshot.skillDamage}`}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="char-section-heading">Passive · Celestial Edge</div>
-                <p className="char-lore-text">
-                  Each forge level sharpens the katana by +0.65 Base ATK (up to +12.4 ATK at Lv. 20), steadily empowering normal strikes and Aether Waves.
-                </p>
-
+                {/* Pinned Bottom Forge Footer */}
                 <div className="char-upgrade-footer">
                   <div className="char-upgrade-meta">
-                    <span>
+                    <span className="tabular-nums">
                       {weaponUpgradeCost !== null
                         ? `Forge Lv. ${snapshot.weaponLevel} → Lv. ${snapshot.weaponLevel + 1}`
                         : 'Fully Forged'}
                     </span>
                     {weaponUpgradeCost !== null && (
                       <span className={`tabular-nums ${canAffordWeapon ? 'char-gold-text' : 'char-warn-text'}`}>
-                        Cost: {weaponUpgradeCost.toLocaleString()} Gold
+                        {weaponUpgradeCost.toLocaleString()} Gold
                       </span>
                     )}
                   </div>
@@ -611,14 +650,14 @@ export function CharacterMenu({
                     {weaponUpgradeCost === null
                       ? 'Max Weapon Level'
                       : canAffordWeapon
-                        ? `Upgrade Katana · ${weaponUpgradeCost.toLocaleString()} Gold`
+                        ? `Forge Katana`
                         : `Need ${weaponUpgradeCost.toLocaleString()} Gold`}
                   </button>
                   {feedback && (
                     <div className={`char-upgrade-notice ${feedback.tone}`}>{feedback.text}</div>
                   )}
                 </div>
-              </div>
+              </>
             )}
           </aside>
         </div>

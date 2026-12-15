@@ -763,76 +763,82 @@ export function FullScreenWorldMap({
         id="map-waypoint-sidebar"
         className={selectedWaypoint ? 'open' : ''}
         aria-hidden={!selectedWaypoint}
+        onWheel={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
       >
         {selectedWaypoint && (
           <div className="wmap-sidebar-inner">
-            <div className="wmap-sidebar-header">
-              <div className="wmap-sidebar-kicker">{selectedWaypoint.subtitle}</div>
-              <button
-                type="button"
-                className="wmap-sidebar-close"
-                onClick={() => setSelectedWpId(null)}
-                aria-label="Close Waypoint Details"
-              >
-                ×
-              </button>
-            </div>
+            <div className="wmap-sidebar-top">
+              <div className="wmap-sidebar-header">
+                <div className="wmap-sidebar-kicker">{selectedWaypoint.subtitle}</div>
+                <button
+                  type="button"
+                  className="wmap-sidebar-close"
+                  onClick={() => setSelectedWpId(null)}
+                  aria-label="Close Waypoint Details"
+                >
+                  ×
+                </button>
+              </div>
 
-            <div className="wmap-sidebar-title-row">
-              <span className={`wmap-sidebar-gem accent-${selectedWaypoint.accent}`} aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
-                  <path
-                    d="M12 2.5L18.5 12L12 21.5L5.5 12Z"
-                    fill="currentColor"
-                    stroke="#ffffff"
-                    strokeWidth="1.2"
-                  />
-                </svg>
-              </span>
-              <div>
-                <h2 className="wmap-sidebar-title">{selectedWaypoint.name}</h2>
-                <div className="wmap-sidebar-meta">
-                  <span>{selectedWaypoint.region}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{selectedDistMeters}m away</span>
+              <div className="wmap-sidebar-title-row">
+                <span className={`wmap-sidebar-gem accent-${selectedWaypoint.accent}`} aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+                    <path
+                      d="M12 2.5L18.5 12L12 21.5L5.5 12Z"
+                      fill="currentColor"
+                      stroke="#ffffff"
+                      strokeWidth="1.2"
+                    />
+                  </svg>
+                </span>
+                <div className="wmap-sidebar-title-wrap">
+                  <h2 className="wmap-sidebar-title">{selectedWaypoint.name}</h2>
+                  <div className="wmap-sidebar-meta">
+                    <span>{selectedWaypoint.region}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{selectedDistMeters}m away</span>
+                  </div>
                 </div>
               </div>
+
+              <div className="wmap-sidebar-divider" aria-hidden="true" />
             </div>
 
-            <div className="wmap-sidebar-divider" aria-hidden="true" />
+            <div className="wmap-sidebar-scroll">
+              <p className="wmap-sidebar-desc">{selectedWaypoint.description}</p>
 
-            <p className="wmap-sidebar-desc">{selectedWaypoint.description}</p>
+              {/* Real gameplay info for this waypoint */}
+              <div className="wmap-sidebar-notes">
+                {selectedWaypoint.restoresVitals && (
+                  <div className="wmap-sidebar-note sanctuary">
+                    <span className="wmap-note-label">Sanctuary Blessing</span>
+                    <span className="wmap-note-value">Restores HP &amp; Stamina on arrival</span>
+                  </div>
+                )}
 
-            {/* Real gameplay info for this waypoint */}
-            <div className="wmap-sidebar-notes">
-              {selectedWaypoint.restoresVitals && (
-                <div className="wmap-sidebar-note sanctuary">
-                  <span className="wmap-note-label">Sanctuary Blessing</span>
-                  <span className="wmap-note-value">Restores HP &amp; Stamina on arrival</span>
-                </div>
-              )}
+                {selectedBossInfo && selectedBossLive && (
+                  <div className="wmap-sidebar-note">
+                    <span className="wmap-note-label">Nearby Guardian</span>
+                    <span className="wmap-note-value">
+                      {selectedBossInfo.name} ·{' '}
+                      {selectedBossLive.sealed
+                        ? 'Sealed (Collect Ember & Tide Shards)'
+                        : selectedBossLive.dead && selectedBossLive.respawnAt
+                          ? `Respawning in ${formatCountdown(Math.max(0, selectedBossLive.respawnAt - nowMs))}`
+                          : selectedBossLive.dead
+                            ? 'Vanquished'
+                            : 'Awaiting Challenger'}
+                    </span>
+                  </div>
+                )}
 
-              {selectedBossInfo && selectedBossLive && (
                 <div className="wmap-sidebar-note">
-                  <span className="wmap-note-label">Nearby Guardian</span>
-                  <span className="wmap-note-value">
-                    {selectedBossInfo.name} ·{' '}
-                    {selectedBossLive.sealed
-                      ? 'Sealed (Collect Ember & Tide Shards)'
-                      : selectedBossLive.dead && selectedBossLive.respawnAt
-                        ? `Respawning in ${formatCountdown(Math.max(0, selectedBossLive.respawnAt - nowMs))}`
-                        : selectedBossLive.dead
-                          ? 'Vanquished'
-                          : 'Awaiting Challenger'}
+                  <span className="wmap-note-label">Coordinates</span>
+                  <span className="wmap-note-value tabular-nums">
+                    {Math.round(selectedWaypoint.x)}E, {Math.round(-selectedWaypoint.z)}N
                   </span>
                 </div>
-              )}
-
-              <div className="wmap-sidebar-note">
-                <span className="wmap-note-label">Coordinates</span>
-                <span className="wmap-note-value tabular-nums">
-                  {Math.round(selectedWaypoint.x)}E, {Math.round(-selectedWaypoint.z)}N
-                </span>
               </div>
             </div>
 
