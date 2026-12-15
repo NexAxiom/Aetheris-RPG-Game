@@ -1568,4 +1568,85 @@ export class AudioEngine {
     osc.start(now);
     osc.stop(now + 0.11);
   }
+
+  playMapOpen(opening: boolean) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const freqs = opening ? [523.25, 783.99] : [659.25, 440.0];
+    freqs.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const t0 = now + idx * 0.045;
+      osc.frequency.setValueAtTime(freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq * (opening ? 1.06 : 0.94), t0 + 0.16);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.09, t0 + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.19);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.21);
+    });
+  }
+
+  playMapSelect() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.09);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.095, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  }
+
+  playTeleport() {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    // Luminous ascending crystalline harp chord (Aether warp)
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      const t0 = now + i * 0.055;
+      osc.frequency.setValueAtTime(freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.03, t0 + 0.55);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.11 - i * 0.012, t0 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.62);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.65);
+    });
+
+    // Soft airy shimmer swell
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(900, now);
+      bp.frequency.exponentialRampToValueAtTime(3400, now + 0.48);
+      bp.Q.value = 3.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.001, now);
+      ng.gain.linearRampToValueAtTime(0.11, now + 0.18);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.sfxGain);
+      src.start(now);
+      src.stop(now + 0.6);
+    }
+  }
 }

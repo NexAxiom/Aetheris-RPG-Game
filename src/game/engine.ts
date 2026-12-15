@@ -65,6 +65,7 @@ import {
 import { VFXManager } from './vfx';
 import { VillageNPC } from './village';
 import { buildWorld } from './world';
+import { MapLiveState, getWaypointById } from './waypoints';
 
 const SHARD_KEYS = ['ember', 'tide', 'eclipse'] as const;
 
@@ -135,6 +136,9 @@ export interface AetherisEngineHandle {
   updateSettings: (patch: Partial<GameSettings>) => SettingsSnapshot;
   returnToPlaza: () => void;
   resetAllProgress: () => void;
+  getMapState: () => MapLiveState;
+  teleportToWaypoint: (waypointId: string) => boolean;
+  playMapSound: (kind: 'open' | 'close' | 'select') => void;
 }
 
 export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineHandle {
@@ -777,12 +781,17 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const updatePlayerHPUI = () => {
     const pct = clamp((player.hp / player.maxHp) * 100, 0, 100);
+    const wrap = document.getElementById('player-hp-wrap');
     const fill = document.getElementById('player-hp-fill');
     const delay = document.getElementById('player-hp-delay');
     const text = document.getElementById('player-hp-text');
     if (fill) fill.style.width = `${pct}%`;
     if (delay) delay.style.width = `${pct}%`;
     if (text) text.textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
+    if (wrap) {
+      wrap.classList.toggle('hp-low', pct <= 26);
+      wrap.classList.toggle('hp-mid', pct > 26 && pct <= 55);
+    }
   };
 
   const updateBossHPUI = (bossObj: BaseBoss | null) => {
@@ -832,7 +841,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     player.perfectDodgeSlowMo = 0;
     player.perfectDodgeFlashTimer = 0;
     player.counterWindow = 0;
-    document.getElementById('lock-reticle')?.classList.remove('visible');
     document.getElementById('btn-lock')?.classList.remove('available', 'locked');
     document.getElementById('perfect-dodge-vignette')?.classList.remove('active');
     document.getElementById('perfect-dodge-flash')?.classList.remove('visible');
@@ -854,7 +862,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const perfectDodgeVignetteEl = document.getElementById('perfect-dodge-vignette');
   const perfectDodgeFlashEl = document.getElementById('perfect-dodge-flash');
-  const lockReticleEl = document.getElementById('lock-reticle');
   const attackBtnTextEl = document.getElementById('attack-btn-text');
 
   const triggerPerfectDodge = () => {
@@ -934,7 +941,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       player.lockedOn = false;
       perfectDodgeVignetteEl?.classList.remove('active');
       perfectDodgeFlashEl?.classList.remove('visible');
-      lockReticleEl?.classList.remove('visible');
       input.jumpQueued = false;
       input.dashQueued = false;
       input.dashHeld = false;
@@ -1954,7 +1960,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     player.lockedOn = false;
     perfectDodgeVignetteEl?.classList.remove('active');
     perfectDodgeFlashEl?.classList.remove('visible');
-    lockReticleEl?.classList.remove('visible');
     player.hp = player.maxHp;
     player.stamina = player.maxStamina;
     player.staminaRegenDelay = 0;
@@ -4691,8 +4696,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.34 * sc;
   }
 
-  const _lockProjVec = new THREE.Vector3();
-
   function updateLockReticle() {
     const activeBoss = getActiveBoss();
     const canLock =
@@ -4722,37 +4725,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         attackBtnTextEl.textContent = targetText;
       }
     }
-
-    if (!lockReticleEl) return;
-    if (!canLock || !player.lockedOn || !activeBoss) {
-      lockReticleEl.classList.remove('visible');
-      return;
-    }
-
-    const lockY = activeBoss.id === 'vaelor' ? 3.2 : activeBoss.id === 'mizuchi' ? 2.15 : 1.9;
-    _lockProjVec.set(activeBoss.pos.x, activeBoss.pos.y + lockY, activeBoss.pos.z);
-    _lockProjVec.project(camera);
-
-    if (_lockProjVec.z < -1 || _lockProjVec.z > 1) {
-      lockReticleEl.classList.remove('visible');
-      return;
-    }
-
-    const sx = (_lockProjVec.x * 0.5 + 0.5) * lastViewportW;
-    const sy = (-_lockProjVec.y * 0.5 + 0.5) * lastViewportH;
-    lockReticleEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
-
-    const themeCls =
-      activeBoss.id === 'vaelor'
-        ? 'theme-violet'
-        : activeBoss.id === 'mizuchi'
-          ? 'theme-aqua'
-          : 'theme-crimson';
-    if (!lockReticleEl.classList.contains(themeCls)) {
-      lockReticleEl.classList.remove('theme-crimson', 'theme-aqua', 'theme-violet');
-      lockReticleEl.classList.add(themeCls);
-    }
-    lockReticleEl.classList.add('visible');
   }
 
   function updateCamera(dt: number) {
@@ -5644,7 +5616,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       mouseDragging = false;
       resetJoystick();
       shieldHudEl?.classList.remove('visible', 'critical');
-      lockReticleEl?.classList.remove('visible');
     } else {
       clock.getDelta();
       syncViewportSize(true);
@@ -5788,6 +5759,107 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     resetFullGameRun();
   };
 
+  const getMapState = (): MapLiveState => {
+    const activeBoss = getActiveBoss();
+    return {
+      playerX: player.pos.x,
+      playerZ: player.pos.z,
+      playerYaw: player.yaw,
+      cameraYaw: camState.yaw,
+      hp: player.hp,
+      maxHp: player.maxHp,
+      activeBossId: activeBoss ? activeBoss.id : null,
+      sealBroken: storyState.sealBroken,
+      shards: { ...storyState.shards },
+      bossStates: {
+        kurogane: {
+          dead: kurogane.dead,
+          engaged: kurogane.engaged,
+          respawnAt: progression.bossRespawnAt.kurogane,
+          sealed: false,
+        },
+        mizuchi: {
+          dead: mizuchi.dead,
+          engaged: mizuchi.engaged,
+          respawnAt: progression.bossRespawnAt.mizuchi,
+          sealed: false,
+        },
+        vaelor: {
+          dead: vaelor.dead,
+          engaged: vaelor.engaged,
+          respawnAt: progression.bossRespawnAt.vaelor,
+          sealed: !storyState.sealBroken,
+        },
+      },
+    };
+  };
+
+  const playMapSound = (kind: 'open' | 'close' | 'select') => {
+    unlockAudio();
+    if (kind === 'open') audio.playMapOpen(true);
+    else if (kind === 'close') audio.playMapOpen(false);
+    else audio.playMapSelect();
+  };
+
+  const teleportToWaypoint = (waypointId: string): boolean => {
+    const wp = getWaypointById(waypointId);
+    if (!wp || player.dead) return false;
+    if (openingIntro.active || bossIntro.active || bossDeath.active || sealCutscene.active) {
+      return false;
+    }
+
+    // Disengage & cleanly reset any active boss fight before warping away
+    const ctx = getBossContext();
+    if (kurogane.engaged) resetKurogane(kurogane, ctx);
+    if (mizuchi.engaged) resetMizuchi(mizuchi, ctx);
+    if (vaelor.engaged) resetVaelor(vaelor, ctx);
+    hideBossHUD();
+
+    player.attackTimer = 0;
+    player.dashTimer = 0;
+    player.perfectDodgeWindow = 0;
+    player.perfectDodgeSlowMo = 0;
+    player.perfectDodgeFlashTimer = 0;
+    player.counterWindow = 0;
+    player.counterAttackActive = false;
+    player.lockedOn = false;
+    player.isSprinting = false;
+    player.iFrameTimer = 1.25;
+    perfectDodgeVignetteEl?.classList.remove('active');
+    perfectDodgeFlashEl?.classList.remove('visible');
+
+    const landY = getWalkableHeight(wp.spawnX, wp.spawnZ);
+    player.pos.set(wp.spawnX, landY, wp.spawnZ);
+    player.vel.set(0, 0, 0);
+    player.yaw = wp.spawnYaw;
+    playerAnimator.resetPose(player.rig);
+    player.rig.group.position.copy(player.pos);
+    player.rig.group.rotation.y = player.yaw;
+    player.rig.contactShadow.scale.setScalar(1);
+
+    // Align third-person camera naturally behind Kael's new facing direction
+    camState.yaw = wp.spawnYaw + Math.PI;
+    camState.pitch = CONFIG.CAMERA_DEFAULT_PITCH;
+    camState.combatDistBonus = 0;
+    camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
+
+    if (wp.restoresVitals) {
+      player.hp = player.maxHp;
+      player.stamina = player.maxStamina;
+      player.staminaRegenDelay = 0;
+      player.staminaExhausted = false;
+      updatePlayerHPUI();
+    }
+
+    closeNpcDialogue();
+    unlockAudio();
+    audio.playTeleport();
+    vfx.spawnRespawnGlow(player.pos);
+    showSealToast(`✦ Teleported to ${wp.name} ✦`, 2600);
+    persistProgress(true);
+    return true;
+  };
+
   const dispose = () => {
     persistProgress(true);
     disposed = true;
@@ -5825,5 +5897,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     updateSettings,
     returnToPlaza,
     resetAllProgress,
+    getMapState,
+    teleportToWaypoint,
+    playMapSound,
   };
 }

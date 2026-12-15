@@ -27,6 +27,7 @@ import { createRealisticTerrainMaterial } from './terrainMaterial';
 import { buildWaterfallSanctuary } from './waterfallSanctuary';
 import { TreeVariantKey, buildAnimeTreeVariants } from './animeTrees';
 import { buildLivingWorldWildlife } from './wildlife';
+import { TELEPORT_WAYPOINTS } from './waypoints';
 
 export interface Collider {
   x: number;
@@ -1302,6 +1303,85 @@ export function buildWorld(
   const wildlife = buildLivingWorldWildlife(scene, rng);
 
   // =========================================================================
+  // 12D. 3D TELEPORT WAYPOINT CRYSTALS (GENSHIN-STYLE FLOATING AETHER SPIRES)
+  // =========================================================================
+  const waypointSpireRefs: { spire: THREE.Mesh; ring: THREE.Mesh; baseY: number; phase: number }[] = [];
+  {
+    const wpPedestalGeo = new THREE.CylinderGeometry(0.68, 0.92, 0.42, 8);
+    const wpRimGeo = new THREE.TorusGeometry(0.76, 0.045, 6, 16);
+    const wpSpireGeo = new THREE.OctahedronGeometry(0.44, 0);
+    const wpHaloGeo = new THREE.TorusGeometry(0.68, 0.032, 6, 24);
+    const wpPedMat = toonMat(0x7c8a9b);
+    const wpGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xf5c542,
+      roughness: 0.24,
+      metalness: 0.85,
+      emissive: 0x6b4700,
+      emissiveIntensity: 0.22,
+    });
+    const wpCrystalMat = new THREE.MeshPhysicalMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.88,
+      roughness: 0.14,
+      metalness: 0.18,
+      clearcoat: 1.0,
+      flatShading: true,
+    });
+    const wpHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.82,
+    });
+
+    TELEPORT_WAYPOINTS.forEach((wp, idx) => {
+      if (!wp.needs3DCrystal) return;
+      const wy = getTerrainHeight(wp.x, wp.z);
+
+      const base = new THREE.Mesh(wpPedestalGeo, wpPedMat);
+      base.position.set(wp.x, wy + 0.18, wp.z);
+      base.castShadow = true;
+      base.receiveShadow = true;
+      base.matrixAutoUpdate = false;
+      base.updateMatrix();
+      scene.add(base);
+
+      const rim = new THREE.Mesh(wpRimGeo, wpGoldMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(wp.x, wy + 0.4, wp.z);
+      rim.matrixAutoUpdate = false;
+      rim.updateMatrix();
+      scene.add(rim);
+
+      const spire = new THREE.Mesh(wpSpireGeo, wpCrystalMat);
+      spire.scale.set(0.62, 1.95, 0.62);
+      spire.position.set(wp.x, wy + 1.85, wp.z);
+      spire.castShadow = true;
+      scene.add(spire);
+
+      const halo = new THREE.Mesh(wpHaloGeo, wpHaloMat);
+      halo.rotation.x = Math.PI * 0.44;
+      halo.position.set(wp.x, wy + 1.85, wp.z);
+      scene.add(halo);
+
+      addCollider(wp.x, wp.z, 0.85);
+      waypointSpireRefs.push({ spire, ring: halo, baseY: wy + 1.85, phase: idx * 1.4 });
+    });
+  }
+
+  const updateLandmarksAndWaypoints = (dt: number, elapsed: number) => {
+    landmarks.update(dt, elapsed);
+    for (let i = 0; i < waypointSpireRefs.length; i++) {
+      const ref = waypointSpireRefs[i];
+      const bob = Math.sin(elapsed * 2.1 + ref.phase) * 0.16;
+      ref.spire.position.y = ref.baseY + bob;
+      ref.spire.rotation.y = elapsed * 1.15 + ref.phase;
+      ref.ring.position.y = ref.baseY + bob;
+      ref.ring.rotation.z = -elapsed * 1.45 + ref.phase;
+    }
+  };
+
+  // =========================================================================
   // 13. LIVE WORLD SKY BEAMS
   // =========================================================================
   function spawnSkyBeam(fromX: number, fromY: number, fromZ: number, colorHex: number) {
@@ -1399,7 +1479,7 @@ export function buildWorld(
     mountainMatNear,
     mountainMatFar,
     village,
-    updateLandmarks: landmarks.update,
+    updateLandmarks: updateLandmarksAndWaypoints,
     updateWaterfall: waterfallSanctuary.update,
     updateBossArenas: bossArenas.update,
     updateWildlife: wildlife.update,

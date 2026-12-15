@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CharacterMenu } from './components/CharacterMenu';
 import { SettingsMenu } from './components/SettingsMenu';
+import { CircularMinimap, FullScreenWorldMap } from './components/WorldMapSystem';
 import {
   AetherisEngineHandle,
   CharacterStatusSnapshot,
@@ -59,6 +60,8 @@ export default function App() {
   const engineRef = useRef<AetherisEngineHandle | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [teleportFlash, setTeleportFlash] = useState(false);
   const [snapshot, setSnapshot] = useState<CharacterStatusSnapshot>(DEFAULT_SNAPSHOT);
   const [settingsSnapshot, setSettingsSnapshot] = useState<SettingsSnapshot>(DEFAULT_SETTINGS_SNAPSHOT);
 
@@ -75,6 +78,7 @@ export default function App() {
 
   const canOpenOverlay = () => {
     if (document.body.classList.contains('boss-cutscene-active')) return false;
+    if (document.body.classList.contains('player-defeat-blur')) return false;
     const dialogue = document.getElementById('rpg-dialogue-box');
     if (dialogue?.classList.contains('visible')) return false;
     return true;
@@ -88,6 +92,7 @@ export default function App() {
       engine.setMenuPaused(true);
     }
     setSettingsOpen(false);
+    setMapOpen(false);
     setMenuOpen(true);
   }, []);
 
@@ -104,12 +109,46 @@ export default function App() {
       engine.setMenuPaused(true);
     }
     setMenuOpen(false);
+    setMapOpen(false);
     setSettingsOpen(true);
   }, []);
 
   const closeSettingsMenu = useCallback(() => {
     setSettingsOpen(false);
     engineRef.current?.setMenuPaused(false);
+  }, []);
+
+  const openWorldMap = useCallback(() => {
+    if (!canOpenOverlay()) return;
+    const engine = engineRef.current;
+    if (engine) {
+      engine.setMenuPaused(true);
+      engine.playMapSound('open');
+    }
+    setMenuOpen(false);
+    setSettingsOpen(false);
+    setMapOpen(true);
+  }, []);
+
+  const closeWorldMap = useCallback(() => {
+    setMapOpen(false);
+    const engine = engineRef.current;
+    if (engine) {
+      engine.playMapSound('close');
+      engine.setMenuPaused(false);
+    }
+  }, []);
+
+  const handleTeleportWaypoint = useCallback((waypointId: string) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setMapOpen(false);
+    engine.setMenuPaused(false);
+    const ok = engine.teleportToWaypoint(waypointId);
+    if (ok) {
+      setTeleportFlash(true);
+      window.setTimeout(() => setTeleportFlash(false), 480);
+    }
   }, []);
 
   const handleUpgradeTalent = useCallback((talent: TalentKey): UpgradeResult => {
@@ -171,11 +210,15 @@ export default function App() {
         e.preventDefault();
         if (menuOpen) closeCharacterMenu();
         else openCharacterMenu();
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        if (mapOpen) closeWorldMap();
+        else openWorldMap();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuOpen, openCharacterMenu, closeCharacterMenu]);
+  }, [menuOpen, mapOpen, openCharacterMenu, closeCharacterMenu, openWorldMap, closeWorldMap]);
 
   return (
     <>
@@ -183,15 +226,52 @@ export default function App() {
 
       {/* Minimal Anime RPG HUD */}
       <div id="hud">
-        {/* Top-Left: Player Health Bar & Gold Coins */}
+        {/* Top-Left: Genshin-Style Circular Minimap */}
+        <CircularMinimap engineRef={engineRef} onOpenFullMap={openWorldMap} />
+
+        {/* Top-Left (paired beside Minimap): Professional RPG Player Health Bar & Gold */}
         <div id="player-hp-wrap">
           <div id="player-hp-header">
-            <span>HP</span>
-            <span id="player-hp-text">100 / 100</span>
+            <div id="player-hp-identity">
+              <svg
+                className="player-hp-crest"
+                viewBox="0 0 20 20"
+                width="14"
+                height="14"
+                fill="none"
+                aria-hidden="true"
+              >
+                <polygon
+                  points="10,1.5 18.5,10 10,18.5 1.5,10"
+                  stroke="#f6d57a"
+                  strokeWidth="1.4"
+                  fill="rgba(14, 24, 40, 0.9)"
+                />
+                <polygon points="10,4.6 13.6,10 10,15.4 6.4,10" fill="#7dd3fc" />
+              </svg>
+              <span id="player-hp-name">KAEL</span>
+              <span className="player-hp-sep" aria-hidden="true">
+                ·
+              </span>
+              <span className="player-hp-tag">HP</span>
+            </div>
+            <span id="player-hp-text" className="tabular-nums">
+              100 / 100
+            </span>
           </div>
-          <div id="player-hp-bar-bg">
-            <div id="player-hp-delay" />
-            <div id="player-hp-fill" />
+          <div id="player-hp-frame">
+            <span className="player-hp-ornament left" aria-hidden="true" />
+            <div id="player-hp-bar-bg">
+              <div id="player-hp-delay" />
+              <div id="player-hp-fill" />
+              <div id="player-hp-sheen" aria-hidden="true" />
+              <div id="player-hp-ticks" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+            </div>
+            <span className="player-hp-ornament right" aria-hidden="true" />
           </div>
         </div>
 
@@ -416,25 +496,8 @@ export default function App() {
         <span id="perfect-dodge-label">PERFECT DODGE</span>
       </div>
 
-      {/* 3D Projected Boss Lock-On Target Reticle */}
-      <div id="lock-reticle" className="theme-crimson" aria-hidden="true">
-        <svg viewBox="0 0 64 64" width="54" height="54" fill="none">
-          <g className="lock-outer">
-            <path d="M18 10 L10 10 L10 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-            <path d="M46 10 L54 10 L54 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-            <path d="M10 46 L10 54 L18 54" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-            <path d="M54 46 L54 54 L46 54" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-          </g>
-          <polygon
-            className="lock-inner"
-            points="32,20 44,32 32,44 20,32"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            fill="none"
-          />
-          <circle cx="32" cy="32" r="2.6" fill="currentColor" />
-        </svg>
-      </div>
+      {/* Luminous Aether Warp Flash on Waypoint Teleport */}
+      <div id="teleport-flash" className={teleportFlash ? 'active' : ''} aria-hidden="true" />
 
       {/* Left: Virtual Joystick */}
       <div id="joystick-zone">
@@ -493,6 +556,13 @@ export default function App() {
         onResetProgress={handleResetProgress}
         onRefreshSnapshot={handleRefreshSettings}
         onClose={closeSettingsMenu}
+      />
+      {/* Full-Screen Interactive Genshin-Style World Map & Crystal Teleportation */}
+      <FullScreenWorldMap
+        open={mapOpen}
+        engineRef={engineRef}
+        onClose={closeWorldMap}
+        onTeleport={handleTeleportWaypoint}
       />
     </>
   );
