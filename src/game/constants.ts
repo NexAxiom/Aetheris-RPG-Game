@@ -97,6 +97,13 @@ export const LANDMARK_ZONES = {
   southWaystone: { x: 60, z: 114, radius: 12.0, floorY: 1.45 },
 } as const;
 
+export const SAMURAI_CAMP_ZONE = {
+  x: 60,
+  z: -12,
+  floorY: 2.35,
+  radius: 18.5,
+} as const;
+
 export const BRIDGE = {
   startX: 23,
   startZ: 24,
@@ -122,6 +129,8 @@ export const PATH_POLYLINES: [number, number][][] = [
   [[68, -56], [90, -79], [110, -102]],
   [[88, 6], [108, -12], [126, -30]],
   [[-86, 86], [-102, 100], [-116, 112]],
+  // Scenic dirt turnoff branching off the Starlight road and stopping cleanly at the Ronin Camp entrance
+  [[28, -19], [39, -16], [48, -13]],
 ];
 
 export const DAY_CYCLE_DURATION_SEC = 1320; // 22 real minutes for a relaxed, natural Day -> Sunset -> Night -> Dawn cycle
@@ -380,6 +389,10 @@ export function getTerrainHeight(x: number, z: number): number {
     z - LANDMARK_ZONES.southWaystone.z,
   );
   h = lerp(h, LANDMARK_ZONES.southWaystone.floorY, 1.0 - smoothstep(8.5, 16.0, distSouthWaystone));
+
+  // Level the Samurai Encampment clearing so the shelter, banners, and patrol paths sit flush
+  const distSamuraiCamp = Math.hypot(x - SAMURAI_CAMP_ZONE.x, z - SAMURAI_CAMP_ZONE.z);
+  h = lerp(h, SAMURAI_CAMP_ZONE.floorY, 1.0 - smoothstep(13.0, 22.0, distSamuraiCamp));
 
   // Emerald Cascade Waterfall Sanctuary (South-East behind/beside Mizuchi's Water Sanctum)
   const distWfShore = Math.hypot(x - 102, z - 98);

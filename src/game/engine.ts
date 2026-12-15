@@ -66,6 +66,8 @@ import { VFXManager } from './vfx';
 import { VillageNPC } from './village';
 import { buildWorld } from './world';
 import { MapLiveState, getWaypointById } from './waypoints';
+import { SamuraiUltSnapshot, createSamuraiGroup } from './samuraiGroup';
+import { SamuraiVariantId } from './samuraiModels';
 
 const SHARD_KEYS = ['ember', 'tide', 'eclipse'] as const;
 
@@ -375,6 +377,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     counterWindow: 0,
     counterAttackActive: false,
     lockedOn: false,
+    lockedSamuraiId: null as SamuraiVariantId | null,
     skillCooldown: 0,
     landTimer: 0,
     landStrength: 0,
@@ -899,12 +902,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       return;
     }
 
-    // Realistic Perfect Dodge detection: dodging right as an avoidable boss strike connects!
+    // Realistic Perfect Dodge detection: dodging right as an avoidable boss or samurai strike connects!
     if (
       !ignoreIFrames &&
       player.perfectDodgeWindow > 0 &&
       player.perfectDodgeCooldown <= 0 &&
-      getActiveBoss() !== null
+      (getActiveBoss() !== null || samuraiGroup.isAnyAggro())
     ) {
       triggerPerfectDodge();
       return;
@@ -925,7 +928,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
     if (player.hp <= 0) {
       const killer = getActiveBoss();
-      player.slainBy = killer ? killer.title : '';
+      player.slainBy = killer ? killer.title : samuraiGroup.isAnyAggro() ? 'The Samurai Group' : '';
       player.dead = true;
       player.deathTimer = 0;
       player.deathOverlayShown = false;
@@ -939,8 +942,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       player.counterWindow = 0;
       player.counterAttackActive = false;
       player.lockedOn = false;
+      player.lockedSamuraiId = null;
       perfectDodgeVignetteEl?.classList.remove('active');
       perfectDodgeFlashEl?.classList.remove('visible');
+      samuraiGroup.abortUlt();
+      document.body.classList.remove('samurai-ult-active');
+      document.getElementById('samurai-ult-prompt')?.classList.remove('visible', 'surge');
       input.jumpQueued = false;
       input.dashQueued = false;
       input.dashHeld = false;
@@ -956,6 +963,60 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       vfx.spawnBurst(player.pos, 0x7dd3fc, 16, 2.5);
       audio.setMusicTrack('explore');
     }
+  };
+
+  // Open-World Enemy Faction: The Samurai Group (4 unique samurai patrolling Ronin Camp)
+  const samuraiGroup = createSamuraiGroup(scene, {
+    audio,
+    vfx,
+    damagePlayer,
+    onSamuraiDefeated: (preset) => {
+      awardGold(preset.goldReward);
+    },
+    onPlayerUltCounter: (attackerPos, strikeIndex, perfectAllThree) => {
+      const dx = attackerPos.x - player.pos.x;
+      const dz = attackerPos.z - player.pos.z;
+      if (Math.hypot(dx, dz) > 0.08) {
+        player.yaw = Math.atan2(dx, dz);
+      }
+      player.attackKind = 'combo';
+      player.comboStep = strikeIndex === 3 ? 3 : strikeIndex === 2 ? 2 : 1;
+      player.attackDuration = 0.36;
+      player.attackTimer = 0.36;
+      player.attackHitDone = true;
+      player.attackVfxFired = true;
+      player.counterAttackActive = true;
+      player.comboWindow = 0.65;
+      // Crisp crossed steel + Aether deflect slash from Kael's katana
+      vfx.spawnSlashArc(
+        player.pos,
+        player.yaw,
+        perfectAllThree ? 4.3 : 3.6,
+        0xfde047,
+        0.2,
+        0.3,
+        0.28,
+        strikeIndex === 2 ? -1 : 1,
+        1.25,
+      );
+      vfx.spawnSlashArc(
+        player.pos,
+        player.yaw,
+        perfectAllThree ? 3.9 : 3.25,
+        0x38bdf8,
+        -0.18,
+        -0.28,
+        0.26,
+        strikeIndex === 2 ? 1 : -1,
+        1.18,
+      );
+    },
+  });
+  const _samuraiPlayerSignals = {
+    isAttacking: false,
+    isSkill: false,
+    yaw: 0,
+    canTriggerSquadUlt: false,
   };
 
   const setGameplayUIVisible = (visible: boolean) => {
@@ -1960,6 +2021,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     player.lockedOn = false;
     perfectDodgeVignetteEl?.classList.remove('active');
     perfectDodgeFlashEl?.classList.remove('visible');
+    samuraiGroup.abortUlt();
+    document.body.classList.remove('samurai-ult-active');
+    document.getElementById('samurai-ult-prompt')?.classList.remove('visible', 'surge');
     player.hp = player.maxHp;
     player.stamina = player.maxStamina;
     player.staminaRegenDelay = 0;
@@ -2068,6 +2132,14 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         const dx = active.pos.x - player.pos.x;
         const dz = active.pos.z - player.pos.z;
         if (Math.hypot(dx, dz) < 12.5) player.yaw = Math.atan2(dx, dz);
+      } else {
+        const lockedS = player.lockedSamuraiId
+          ? samuraiGroup.getTargetById(player.lockedSamuraiId)
+          : null;
+        const nearS = lockedS ?? samuraiGroup.getNearestTarget(player.pos, 11.0);
+        if (nearS) {
+          player.yaw = Math.atan2(nearS.pos.x - player.pos.x, nearS.pos.z - player.pos.z);
+        }
       }
       return;
     }
@@ -2081,6 +2153,19 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       const dz = active.pos.z - player.pos.z;
       const autoAimRange = player.lockedOn ? 11.5 : 8.2;
       if (Math.hypot(dx, dz) < autoAimRange) player.yaw = Math.atan2(dx, dz);
+    } else {
+      const autoAimRange = player.lockedOn ? 10.5 : 7.5;
+      const lockedS =
+        player.lockedOn && player.lockedSamuraiId
+          ? samuraiGroup.getTargetById(player.lockedSamuraiId)
+          : null;
+      const nearS =
+        lockedS && Math.hypot(lockedS.pos.x - player.pos.x, lockedS.pos.z - player.pos.z) < autoAimRange
+          ? lockedS
+          : samuraiGroup.getNearestTarget(player.pos, autoAimRange);
+      if (nearS) {
+        player.yaw = Math.atan2(nearS.pos.x - player.pos.x, nearS.pos.z - player.pos.z);
+      }
     }
 
     const step = player.comboStep;
@@ -2111,16 +2196,43 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       const dz = active.pos.z - player.pos.z;
       const skillAimRange = player.lockedOn ? 25.0 : 18.0;
       if (Math.hypot(dx, dz) < skillAimRange) player.yaw = Math.atan2(dx, dz);
+    } else {
+      const skillAimRange = player.lockedOn ? 22.0 : 16.0;
+      const lockedS =
+        player.lockedOn && player.lockedSamuraiId
+          ? samuraiGroup.getTargetById(player.lockedSamuraiId)
+          : null;
+      const nearS =
+        lockedS && Math.hypot(lockedS.pos.x - player.pos.x, lockedS.pos.z - player.pos.z) < skillAimRange
+          ? lockedS
+          : samuraiGroup.getNearestTarget(player.pos, skillAimRange);
+      if (nearS) {
+        player.yaw = Math.atan2(nearS.pos.x - player.pos.x, nearS.pos.z - player.pos.z);
+      }
     }
   };
 
   const toggleBossLockOn = () => {
-    const active = getActiveBoss();
-    if (!active || player.dead) {
+    if (player.dead) {
       player.lockedOn = false;
+      player.lockedSamuraiId = null;
+      return;
+    }
+    const active = getActiveBoss();
+    if (active) {
+      player.lockedOn = !player.lockedOn;
+      player.lockedSamuraiId = null;
+      audio.playLockOnToggle(player.lockedOn);
+      return;
+    }
+    const nearSamurai = samuraiGroup.getNearestTarget(player.pos, 22.0);
+    if (!nearSamurai) {
+      player.lockedOn = false;
+      player.lockedSamuraiId = null;
       return;
     }
     player.lockedOn = !player.lockedOn;
+    player.lockedSamuraiId = player.lockedOn ? nearSamurai.id : null;
     audio.playLockOnToggle(player.lockedOn);
   };
 
@@ -2409,14 +2521,45 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     beginDashPress();
   });
 
+  const samuraiUltPromptEl = document.getElementById('samurai-ult-prompt');
+  const samuraiUltRingEl = document.getElementById('samurai-ult-ring') as SVGCircleElement | null;
+  const samuraiUltSubEl = document.getElementById('samurai-ult-sub');
+  const SAMURAI_ULT_RING_CIRCUMFERENCE = 2 * Math.PI * 34;
+
+  if (samuraiUltPromptEl) {
+    listen(
+      samuraiUltPromptEl,
+      'touchstart',
+      (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        unlockAudio();
+        samuraiGroup.triggerUltCounter();
+      },
+      { passive: false },
+    );
+    listen(samuraiUltPromptEl, 'mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      unlockAudio();
+      samuraiGroup.triggerUltCounter();
+    });
+  }
+
   bindCombatBtn(btnAttack, () => {
+    if (samuraiGroup.isUltActive()) {
+      samuraiGroup.triggerUltCounter();
+      return;
+    }
     input.attackQueued = true;
   });
   bindCombatBtn(btnSkill, () => {
+    if (samuraiGroup.isUltActive()) return;
     input.skillQueued = true;
   });
   if (btnLock) {
     bindCombatBtn(btnLock, () => {
+      if (samuraiGroup.isUltActive()) return;
       toggleBossLockOn();
     });
   }
@@ -2475,7 +2618,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       !sealCutscene.active &&
       !npcDialogue.active
     ) {
-      input.attackQueued = true;
+      if (samuraiGroup.isUltActive()) {
+        samuraiGroup.triggerUltCounter();
+      } else {
+        input.attackQueued = true;
+      }
     }
     mouseDragging = false;
   });
@@ -2538,6 +2685,14 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       if (player.deathButtonReady && (e.code === 'Space' || e.code === 'Enter')) {
         e.preventDefault();
         respawnPlayer(true);
+      }
+      return;
+    }
+    if (samuraiGroup.isUltActive()) {
+      if (e.code === 'KeyJ' || e.code === 'Space') {
+        e.preventDefault();
+        unlockAudio();
+        samuraiGroup.triggerUltCounter();
       }
       return;
     }
@@ -4328,21 +4483,32 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         prog <= 0.64
       ) {
         const range = isCounterSlash ? 5.5 : player.comboStep === 3 ? 4.6 : 3.9;
+        const dmg = isCounterSlash
+          ? Math.round(liveStats.comboDamages[2] * 1.45)
+          : player.comboStep === 3
+            ? liveStats.comboDamages[2]
+            : player.comboStep === 2
+              ? liveStats.comboDamages[1]
+              : liveStats.comboDamages[0];
         if (active && Math.hypot(active.pos.x - player.pos.x, active.pos.z - player.pos.z) < range) {
           player.attackHitDone = true;
-          const dmg = isCounterSlash
-            ? Math.round(liveStats.comboDamages[2] * 1.45)
-            : player.comboStep === 3
-              ? liveStats.comboDamages[2]
-              : player.comboStep === 2
-                ? liveStats.comboDamages[1]
-                : liveStats.comboDamages[0];
           damageBoss(active, dmg, isCounterSlash || player.comboStep === 3);
           if (isCounterSlash) {
             vfx.hitStopTimer = 0.06;
             vfx.triggerShake(0.28);
           }
         } else {
+          const samuraiHit = samuraiGroup.tryPlayerMeleeHit(
+            player.pos,
+            player.yaw,
+            isCounterSlash ? 4.8 : player.comboStep === 3 ? 3.8 : 3.35,
+            dmg,
+            player.comboStep === 3,
+            isCounterSlash,
+          );
+          if (samuraiHit.hitCount > 0) {
+            player.attackHitDone = true;
+          } else {
           // Check if Kael's sword swing struck a nearby tree trunk
           const fwdX = Math.sin(player.yaw);
           const fwdZ = Math.cos(player.yaw);
@@ -4375,6 +4541,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
             );
             vfx.spawnTreeHitVfx(_treeHitPos, hitTree.blossom);
             vfx.triggerShake(isFinisher ? 0.08 : 0.045);
+          }
           }
         }
       }
@@ -4696,19 +4863,50 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.34 * sc;
   }
 
+  function resolveLockTarget(): { pos: THREE.Vector3; centerYOffset: number; lookYOffset: number } | null {
+    const activeBoss = getActiveBoss();
+    if (activeBoss) {
+      return {
+        pos: activeBoss.pos,
+        centerYOffset: activeBoss.id === 'vaelor' ? 3.1 : activeBoss.id === 'mizuchi' ? 2.1 : 1.85,
+        lookYOffset: activeBoss.id === 'vaelor' ? 3.0 : activeBoss.id === 'mizuchi' ? 2.0 : 1.75,
+      };
+    }
+    if (!player.lockedOn) return null;
+    let samuraiTarget = player.lockedSamuraiId
+      ? samuraiGroup.getTargetById(player.lockedSamuraiId)
+      : null;
+    if (
+      !samuraiTarget ||
+      Math.hypot(samuraiTarget.pos.x - player.pos.x, samuraiTarget.pos.z - player.pos.z) > 26.0
+    ) {
+      samuraiTarget = samuraiGroup.getNearestTarget(player.pos, 22.0);
+      player.lockedSamuraiId = samuraiTarget ? samuraiTarget.id : null;
+    }
+    if (!samuraiTarget) return null;
+    return {
+      pos: samuraiTarget.pos,
+      centerYOffset: 1.45,
+      lookYOffset: 1.38,
+    };
+  }
+
   function updateLockReticle() {
     const activeBoss = getActiveBoss();
+    const hasSamuraiNearby = activeBoss === null && samuraiGroup.getNearestTarget(player.pos, 22.0) !== null;
     const canLock =
-      activeBoss !== null &&
+      (activeBoss !== null || hasSamuraiNearby) &&
       !player.dead &&
       !openingIntro.active &&
       !bossIntro.active &&
       !bossDeath.active &&
       !sealCutscene.active &&
-      !vaelorUltCinematicActive;
+      !vaelorUltCinematicActive &&
+      !samuraiUltActive;
 
     if (!canLock) {
       player.lockedOn = false;
+      player.lockedSamuraiId = null;
     }
 
     if (btnLock) {
@@ -4716,9 +4914,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       btnLock.classList.toggle('locked', canLock && player.lockedOn);
     }
 
-    // Update Attack button Counter-Ready visual state
-    const counterReady = player.counterWindow > 0 && !player.dead;
+    // Update Attack button Counter-Ready visual state (Perfect Dodge OR 3-Samurai Slow-Mo Counter!)
+    const counterReady =
+      ((player.counterWindow > 0 && !samuraiUltActive) || samuraiUltCounterReady) && !player.dead;
     btnAttack.classList.toggle('counter-ready', counterReady);
+    btnAttack.classList.toggle('surge-ready', samuraiUltCounterReady && samuraiUltSurge);
     if (attackBtnTextEl) {
       const targetText = counterReady ? 'COUNTER' : 'ATTACK';
       if (attackBtnTextEl.textContent !== targetText) {
@@ -4745,7 +4945,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
     const activeBoss = getActiveBoss();
     const inBossCombat = activeBoss !== null;
-    if (!inBossCombat) player.lockedOn = false;
+    const lockTarget = resolveLockTarget();
+    if (!lockTarget) {
+      player.lockedOn = false;
+      player.lockedSamuraiId = null;
+    }
 
     const targetBonus = inBossCombat ? CONFIG.CAMERA_BOSS_DIST_BONUS : 0;
     camState.combatDistBonus = lerp(camState.combatDistBonus, targetBonus, 1 - Math.exp(-3.8 * dt));
@@ -4755,10 +4959,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       // Slow cinematic orbit & subtle aerial rise framing fallen Kael
       camState.yaw += dt * 0.24;
       camState.pitch = lerp(camState.pitch, 0.38, 1 - Math.exp(-1.6 * dt));
-    } else if (player.lockedOn && activeBoss && !manualCamActive) {
-      // Smooth AAA over-the-shoulder Boss Lock-On tracking (keeps both Kael & Boss crisply framed)
-      const toPX = player.pos.x - activeBoss.pos.x;
-      const toPZ = player.pos.z - activeBoss.pos.z;
+    } else if (player.lockedOn && lockTarget && !manualCamActive) {
+      // Smooth AAA over-the-shoulder Lock-On tracking (keeps both Kael & target crisply framed)
+      const toPX = player.pos.x - lockTarget.pos.x;
+      const toPZ = player.pos.z - lockTarget.pos.z;
       const horizDist = Math.hypot(toPX, toPZ);
       if (horizDist > 0.65) {
         const desiredYaw = Math.atan2(toPX, toPZ) + 0.13;
@@ -4767,9 +4971,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
         camState.yaw += yawDiff * (1 - Math.exp(-6.8 * dt));
 
-        const bossCenterY =
-          activeBoss.pos.y + (activeBoss.id === 'vaelor' ? 3.1 : activeBoss.id === 'mizuchi' ? 2.1 : 1.85);
-        const elevDiff = bossCenterY - (player.pos.y + CONFIG.CAMERA_LOOK_Y);
+        const targetCenterY = lockTarget.pos.y + lockTarget.centerYOffset;
+        const elevDiff = targetCenterY - (player.pos.y + CONFIG.CAMERA_LOOK_Y);
         const desiredPitch = clamp(
           0.23 - Math.atan2(elevDiff, Math.max(4.5, horizDist)) * 0.45,
           0.07,
@@ -4785,12 +4988,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const lookY = player.dead ? lerp(baseLookY, 0.58, deathCollapseT) : baseLookY;
     _lookTarget.set(player.pos.x, player.pos.y + lookY, player.pos.z);
 
-    if (player.lockedOn && activeBoss && !player.dead) {
-      const bossLockY =
-        activeBoss.pos.y + (activeBoss.id === 'vaelor' ? 3.0 : activeBoss.id === 'mizuchi' ? 2.0 : 1.75);
-      const leadX = clamp((activeBoss.pos.x - player.pos.x) * 0.32, -3.8, 3.8);
-      const leadZ = clamp((activeBoss.pos.z - player.pos.z) * 0.32, -3.8, 3.8);
-      const leadY = clamp((bossLockY - (player.pos.y + lookY)) * 0.34, -0.75, 1.9);
+    if (player.lockedOn && lockTarget && !player.dead) {
+      const targetLockY = lockTarget.pos.y + lockTarget.lookYOffset;
+      const leadX = clamp((lockTarget.pos.x - player.pos.x) * 0.32, -3.8, 3.8);
+      const leadZ = clamp((lockTarget.pos.z - player.pos.z) * 0.32, -3.8, 3.8);
+      const leadY = clamp((targetLockY - (player.pos.y + lookY)) * 0.34, -0.75, 1.9);
       _lookTarget.x += leadX;
       _lookTarget.y += leadY;
       _lookTarget.z += leadZ;
@@ -4845,7 +5047,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   const _shieldProjVec = new THREE.Vector3();
   const _ultCamPos = new THREE.Vector3();
   const _ultCamLook = new THREE.Vector3();
+  const _samuraiUltLookSmooth = new THREE.Vector3();
   let vaelorUltCinematicActive = false;
+  let samuraiUltActive = false;
+  let samuraiUltCounterReady = false;
+  let samuraiUltSurge = false;
+  let samuraiUltCamInitialized = false;
 
   function updateVaelorShieldHud() {
     if (!shieldHudEl) return;
@@ -4973,6 +5180,88 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.45);
     }
     camera.lookAt(_ultCamLook);
+  }
+
+  function updateSamuraiUltCamera(dt: number, snap: SamuraiUltSnapshot) {
+    const aspect = camera.aspect || 1;
+    const portraitFovBoost = aspect < 1.2 ? clamp((1.2 - aspect) * 16, 0, 12) : 0;
+    const targetFov = snap.camFov + portraitFovBoost;
+    if (Math.abs(camera.fov - targetFov) > 0.04) {
+      camera.fov = lerp(camera.fov, targetFov, 1 - Math.exp(-9.5 * dt));
+      camera.updateProjectionMatrix();
+    }
+
+    _ultCamPos.copy(snap.camPos);
+    const camFloorY = getTerrainHeight(_ultCamPos.x, _ultCamPos.z) + 0.48;
+    if (_ultCamPos.y < camFloorY) _ultCamPos.y = camFloorY;
+
+    if (!samuraiUltCamInitialized) {
+      samuraiUltCamInitialized = true;
+      _samuraiUltLookSmooth.copy(snap.camLook);
+    }
+
+    // Crisp cinematic tracking: tighter during approach/angle cuts, velvety smooth during slow-mo
+    const posRate = snap.counterWindowOpen ? 6.5 : 10.5;
+    const lookRate = snap.counterWindowOpen ? 8.5 : 13.0;
+    camera.position.lerp(_ultCamPos, 1 - Math.exp(-posRate * dt));
+    _samuraiUltLookSmooth.lerp(snap.camLook, 1 - Math.exp(-lookRate * dt));
+
+    if (vfx.cameraShake > 0.005) {
+      camera.position.x += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.y += (Math.random() - 0.5) * vfx.cameraShake;
+      camera.position.z += (Math.random() - 0.5) * vfx.cameraShake;
+      vfx.cameraShake = Math.max(0, vfx.cameraShake - dt * 1.65);
+    }
+    camera.lookAt(_samuraiUltLookSmooth);
+  }
+
+  function updatePlayerDuringSamuraiUlt(dt: number, elapsed: number, snap: SamuraiUltSnapshot) {
+    player.vel.set(0, 0, 0);
+    player.dashTimer = 0;
+    player.isSprinting = false;
+    player.onGround = true;
+
+    const groundY = getWalkableHeight(player.pos.x, player.pos.z);
+    player.pos.y = lerp(player.pos.y, groundY, 1 - Math.exp(-16 * dt));
+
+    let yawDiff = snap.desiredPlayerYaw - player.yaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    player.yaw += yawDiff * (1 - Math.exp(-14 * dt));
+
+    if (player.attackTimer > 0) {
+      player.attackTimer = Math.max(0, player.attackTimer - dt);
+      if (player.attackTimer <= 0) {
+        player.counterAttackActive = false;
+      }
+    }
+
+    const rig = player.rig;
+    playerAnimator.update(rig, {
+      dt,
+      elapsed,
+      animTime: player.animTime,
+      speedNorm: 0,
+      isSprinting: false,
+      onGround: true,
+      velY: 0,
+      dashTimer: 0,
+      dashDuration: CONFIG.DASH_DURATION,
+      landTimer: 0,
+      landStrength: 0,
+      attackTimer: player.attackTimer,
+      attackDuration: player.attackDuration,
+      comboStep: player.comboStep,
+      comboWindow: 0.5,
+      attackKind: player.attackKind,
+      inCombat: true,
+    });
+
+    rig.group.position.copy(player.pos);
+    rig.group.rotation.y = player.yaw;
+    rig.contactShadow.position.set(player.pos.x, groundY + 0.05, player.pos.z);
+    rig.contactShadow.scale.setScalar(1);
+    (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.34;
   }
 
   const arenaEngagementState = { kurogane: false, mizuchi: false, vaelor: false };
@@ -5388,6 +5677,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         damageBoss(active, liveStats.skillDamage, true, true);
       }
     }
+    // Skill wave also pierces and damages any Samurai in its path (per-samurai hit cooldown)
+    samuraiGroup.trySkillWaveHit(pr.mesh.position, liveStats.skillDamage);
   };
 
   function tick() {
@@ -5557,13 +5848,93 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       perfectDodgeVignetteEl?.classList.remove('active');
     }
 
-    if (!inVaelorUltBefore) {
+    const inSamuraiUltBefore = samuraiGroup.isUltActive() && !player.dead;
+
+    if (!inVaelorUltBefore && !inSamuraiUltBefore) {
       updatePlayer(combatPlayerDt, elapsed);
     }
     updateVillageInteractions(rawDt);
     updateKurogane(kurogane, combatWorldDt, elapsed, bossCtx);
     updateMizuchi(mizuchi, combatWorldDt, elapsed, bossCtx);
     updateVaelor(vaelor, combatWorldDt, elapsed, bossCtx);
+    _samuraiPlayerSignals.isAttacking = player.attackTimer > 0;
+    _samuraiPlayerSignals.isSkill = player.attackKind === 'skill';
+    _samuraiPlayerSignals.yaw = player.yaw;
+    _samuraiPlayerSignals.canTriggerSquadUlt =
+      getActiveBoss() === null &&
+      !openingIntro.active &&
+      !bossIntro.active &&
+      !bossDeath.active &&
+      !sealCutscene.active &&
+      !vaelorUltCinematicActive &&
+      !npcDialogue.active &&
+      !player.dead;
+
+    const samuraiUltSnap = samuraiGroup.update(
+      rawDt,
+      combatWorldDt,
+      elapsed,
+      camera,
+      player.pos,
+      player.dead,
+      world.colliders,
+      _samuraiPlayerSignals,
+    );
+
+    const inSamuraiUlt = samuraiUltSnap.active && !player.dead;
+    if (inSamuraiUlt && !samuraiUltActive) {
+      samuraiUltActive = true;
+      samuraiUltCamInitialized = false;
+      document.body.classList.add('samurai-ult-active');
+      player.lockedOn = false;
+      player.lockedSamuraiId = null;
+      input.jumpQueued = false;
+      input.dashQueued = false;
+      input.dashHeld = false;
+      input.attackQueued = false;
+      input.skillQueued = false;
+      resetJoystick();
+    } else if (!inSamuraiUlt && samuraiUltActive) {
+      samuraiUltActive = false;
+      samuraiUltCounterReady = false;
+      samuraiUltSurge = false;
+      samuraiUltCamInitialized = false;
+      document.body.classList.remove('samurai-ult-active');
+      samuraiUltPromptEl?.classList.remove('visible', 'surge');
+      if (player.perfectDodgeSlowMo <= 0) {
+        perfectDodgeVignetteEl?.classList.remove('active');
+      }
+      // Smoothly re-align follow camera behind Kael after the cinematic finishes
+      camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
+    }
+
+    if (inSamuraiUlt) {
+      samuraiUltCounterReady = samuraiUltSnap.counterWindowOpen;
+      samuraiUltSurge = samuraiUltSnap.confidenceSurge;
+      updatePlayerDuringSamuraiUlt(rawDt, elapsed, samuraiUltSnap);
+
+      if (samuraiUltPromptEl) {
+        samuraiUltPromptEl.classList.toggle('visible', samuraiUltSnap.counterWindowOpen);
+        samuraiUltPromptEl.classList.toggle('surge', samuraiUltSnap.confidenceSurge);
+      }
+      if (samuraiUltRingEl && samuraiUltSnap.counterWindowOpen) {
+        const offset = SAMURAI_ULT_RING_CIRCUMFERENCE * (1 - clamp(samuraiUltSnap.counterProgress, 0, 1));
+        samuraiUltRingEl.style.strokeDashoffset = offset.toFixed(2);
+      }
+      if (samuraiUltSubEl && samuraiUltSnap.counterWindowOpen) {
+        const subText = samuraiUltSnap.confidenceSurge
+          ? 'CONFIDENCE SURGE · 45 DMG!'
+          : `STRIKE ${samuraiUltSnap.strikeIndex} / 3`;
+        if (samuraiUltSubEl.textContent !== subText) {
+          samuraiUltSubEl.textContent = subText;
+        }
+      }
+      if (samuraiUltSnap.counterWindowOpen) {
+        perfectDodgeVignetteEl?.classList.add('active');
+      } else if (player.perfectDodgeSlowMo <= 0) {
+        perfectDodgeVignetteEl?.classList.remove('active');
+      }
+    }
 
     const inVaelorUlt =
       vaelor.engaged && !vaelor.dead && vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' && !player.dead;
@@ -5583,18 +5954,21 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
     }
 
-    vfx.update(combatWorldDt, onProjectileHit);
-    world.updateTrees(combatWorldDt);
+    const worldStepDt = inSamuraiUlt ? rawDt * samuraiUltSnap.timeScale : combatWorldDt;
+    vfx.update(worldStepDt, onProjectileHit);
+    world.updateTrees(worldStepDt);
     if (!bossIntro.active && !bossDeath.active && !openingIntro.active && !sealCutscene.active) {
       if (inVaelorUlt) {
         updateVaelorUltimateCamera(rawDt);
+      } else if (inSamuraiUlt) {
+        updateSamuraiUltCamera(rawDt, samuraiUltSnap);
       } else {
         updateCamera(rawDt);
       }
     }
     updateLockReticle();
     updateVaelorShieldHud();
-    updateAtmosphereAndWorld(combatWorldDt, elapsed);
+    updateAtmosphereAndWorld(worldStepDt, elapsed);
     renderer.render(scene, camera);
     scheduleNext();
   }
@@ -5827,6 +6201,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     player.iFrameTimer = 1.25;
     perfectDodgeVignetteEl?.classList.remove('active');
     perfectDodgeFlashEl?.classList.remove('visible');
+    samuraiGroup.abortUlt();
+    document.body.classList.remove('samurai-ult-active');
+    samuraiUltPromptEl?.classList.remove('visible', 'surge');
 
     const landY = getWalkableHeight(wp.spawnX, wp.spawnZ);
     player.pos.set(wp.spawnX, landY, wp.spawnZ);
@@ -5869,7 +6246,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     cleanupSealCutsceneVisuals();
     cleanupBossDeathVisuals();
     closeNpcDialogue();
-    document.body.classList.remove('boss-cutscene-active', 'player-defeat-blur');
+    samuraiGroup.abortUlt();
+    document.body.classList.remove('boss-cutscene-active', 'samurai-ult-active', 'player-defeat-blur');
+    samuraiUltPromptEl?.classList.remove('visible', 'surge');
     document.getElementById('defeat-overlay')?.classList.remove('visible', 'ready');
     rpgDialogueBoxEl?.classList.remove('visible', 'interactive');
     document.getElementById('interact-prompt-btn')?.classList.remove('visible');

@@ -1685,7 +1685,9 @@ body.player-defeat-blur #game-canvas {
 }
 
 body.boss-cutscene-active #cutscene-bar-top,
-body.boss-cutscene-active #cutscene-bar-bottom {
+body.boss-cutscene-active #cutscene-bar-bottom,
+body.samurai-ult-active #cutscene-bar-top,
+body.samurai-ult-active #cutscene-bar-bottom {
   transform: translateY(0%);
 }
 
@@ -4629,6 +4631,248 @@ body.boss-cutscene-active #cutscene-bar-bottom {
     padding: 12px 18px max(16px, env(safe-area-inset-bottom));
   }
 }
+
+/* ============================================================================
+   3-SAMURAI CINEMATIC SQUAD ULTIMATE — LETTERBOX & INTERACTIVE COUNTER PROMPT
+   ============================================================================ */
+
+body.samurai-ult-active #cutscene-bar-top,
+body.samurai-ult-active #cutscene-bar-bottom {
+  height: 8.5vh;
+  min-height: 36px;
+  max-height: 76px;
+}
+
+body.samurai-ult-active #joystick-zone,
+body.samurai-ult-active #btn-jump,
+body.samurai-ult-active #btn-skill,
+body.samurai-ult-active #btn-dash,
+body.samurai-ult-active #btn-lock,
+body.samurai-ult-active #minimap-widget,
+body.samurai-ult-active #character-menu-btn,
+body.samurai-ult-active #settings-menu-btn,
+body.samurai-ult-active #interact-prompt-btn,
+body.samurai-ult-active #boss-hud {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.22s ease;
+}
+
+body.samurai-ult-active #btn-attack {
+  opacity: 0.96;
+  pointer-events: auto;
+  z-index: 62;
+  transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+#btn-attack.surge-ready {
+  border-color: rgba(251, 113, 133, 0.95) !important;
+  box-shadow:
+    0 0 26px rgba(225, 29, 72, 0.72),
+    inset 0 0 18px rgba(253, 224, 71, 0.45) !important;
+  background: radial-gradient(circle at 32% 28%, rgba(225, 29, 72, 0.82), rgba(69, 10, 24, 0.92)) !important;
+}
+
+#samurai-ult-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(36px, min(8.5vh, 76px)) + 16px);
+  transform: translateX(-50%) scale(0.84);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+  transition:
+    opacity 0.14s ease,
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#samurai-ult-prompt.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) scale(1);
+}
+
+#samurai-ult-prompt.visible:active {
+  transform: translateX(-50%) scale(0.92);
+}
+
+#samurai-ult-sub {
+  padding: 3px 11px;
+  border-radius: 4px;
+  background: rgba(8, 12, 24, 0.78);
+  border: 1px solid rgba(253, 224, 71, 0.55);
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  text-shadow: 0 1px 8px rgba(250, 204, 21, 0.45);
+  backdrop-filter: blur(6px);
+  white-space: nowrap;
+}
+
+.samurai-ult-ring-wrap {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(16, 20, 34, 0.84) 55%, rgba(8, 11, 20, 0.62) 100%);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.55),
+    0 0 28px rgba(250, 204, 21, 0.38);
+  animation: samuraiCounterPulse 0.68s ease-in-out infinite alternate;
+}
+
+.samurai-ult-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.samurai-ult-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 4.5;
+}
+
+.samurai-ult-progress {
+  fill: none;
+  stroke: #fde047;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 213.63;
+  stroke-dashoffset: 0;
+  filter: drop-shadow(0 0 6px rgba(253, 224, 71, 0.85));
+}
+
+.samurai-ult-core {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: #fef9c3;
+}
+
+.samurai-ult-blade-icon {
+  color: #fde047;
+  filter: drop-shadow(0 0 8px rgba(253, 224, 71, 0.72));
+}
+
+#samurai-ult-label {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #fffbeb;
+  text-shadow: 0 1px 10px rgba(250, 204, 21, 0.6);
+}
+
+.samurai-ult-hint {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: rgba(226, 232, 240, 0.84);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+  text-transform: uppercase;
+}
+
+/* Crimson Confidence Surge (45 DMG aerial finisher if 0 prior counters) */
+#samurai-ult-prompt.surge #samurai-ult-sub {
+  background: rgba(54, 7, 18, 0.88);
+  border-color: rgba(251, 113, 133, 0.88);
+  color: #fecdd3;
+  text-shadow: 0 0 12px rgba(244, 63, 94, 0.85);
+}
+
+#samurai-ult-prompt.surge .samurai-ult-ring-wrap {
+  background: radial-gradient(circle, rgba(52, 8, 20, 0.88) 54%, rgba(16, 4, 10, 0.72) 100%);
+  box-shadow:
+    0 10px 34px rgba(0, 0, 0, 0.65),
+    0 0 36px rgba(244, 63, 94, 0.68);
+  animation: samuraiSurgePulse 0.42s ease-in-out infinite alternate;
+}
+
+#samurai-ult-prompt.surge .samurai-ult-progress {
+  stroke: #fb7185;
+  filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.95));
+}
+
+#samurai-ult-prompt.surge .samurai-ult-blade-icon {
+  color: #fda4af;
+  filter: drop-shadow(0 0 10px rgba(244, 63, 94, 0.95));
+}
+
+@keyframes samuraiCounterPulse {
+  from {
+    transform: scale(0.97);
+    box-shadow:
+      0 8px 24px rgba(0, 0, 0, 0.52),
+      0 0 22px rgba(250, 204, 21, 0.34);
+  }
+  to {
+    transform: scale(1.045);
+    box-shadow:
+      0 12px 32px rgba(0, 0, 0, 0.6),
+      0 0 36px rgba(250, 204, 21, 0.68);
+  }
+}
+
+@keyframes samuraiSurgePulse {
+  from {
+    transform: scale(0.96);
+    box-shadow:
+      0 8px 26px rgba(0, 0, 0, 0.62),
+      0 0 26px rgba(244, 63, 94, 0.56);
+  }
+  to {
+    transform: scale(1.07);
+    box-shadow:
+      0 12px 38px rgba(0, 0, 0, 0.72),
+      0 0 46px rgba(244, 63, 94, 0.92);
+  }
+}
+
+@media (max-height: 460px) {
+  body.samurai-ult-active #cutscene-bar-top,
+  body.samurai-ult-active #cutscene-bar-bottom {
+    height: 26px;
+    min-height: 24px;
+  }
+  #samurai-ult-prompt {
+    bottom: 34px;
+    gap: 4px;
+  }
+  .samurai-ult-ring-wrap {
+    width: 74px;
+    height: 74px;
+  }
+  #samurai-ult-sub {
+    font-size: 9.5px;
+    padding: 2px 9px;
+  }
+  #samurai-ult-label {
+    font-size: 9.5px;
+  }
+  .samurai-ult-hint {
+    display: none;
+  }
+}
+
 
 
 

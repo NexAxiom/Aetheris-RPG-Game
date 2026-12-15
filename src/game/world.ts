@@ -5,6 +5,7 @@ import {
   CONFIG,
   ECLIPSE_ARENA,
   LANDMARK_ZONES,
+  SAMURAI_CAMP_ZONE,
   SHRINE_ARENA,
   VILLAGE_ZONE,
   WATER_ARENA,
@@ -28,6 +29,7 @@ import { buildWaterfallSanctuary } from './waterfallSanctuary';
 import { TreeVariantKey, buildAnimeTreeVariants } from './animeTrees';
 import { buildLivingWorldWildlife } from './wildlife';
 import { TELEPORT_WAYPOINTS } from './waypoints';
+import { buildSamuraiCamp } from './samuraiCamp';
 
 export interface Collider {
   x: number;
@@ -374,6 +376,9 @@ export function buildWorld(
 
       const distEastCamp = Math.hypot(x - LANDMARK_ZONES.eastCamp.x, z - LANDMARK_ZONES.eastCamp.z);
       tempCol.lerp(cPath, (1.0 - smoothstep(7.0, 14.5, distEastCamp)) * 0.52);
+
+      const distSamuraiCamp = Math.hypot(x - SAMURAI_CAMP_ZONE.x, z - SAMURAI_CAMP_ZONE.z);
+      tempCol.lerp(cPath, (1.0 - smoothstep(8.5, 16.5, distSamuraiCamp)) * 0.66);
 
       const distWestStones = Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z);
       tempCol.lerp(cForestFloor, (1.0 - smoothstep(9.5, 17.5, distWestStones)) * 0.62);
@@ -995,7 +1000,8 @@ export function buildWorld(
       Math.hypot(x - LANDMARK_ZONES.nwTimberMill.x, z - LANDMARK_ZONES.nwTimberMill.z) < LANDMARK_ZONES.nwTimberMill.radius + pad ||
       Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < LANDMARK_ZONES.swOrchardWell.radius + pad ||
       Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < LANDMARK_ZONES.eastCrystalCavern.radius + pad ||
-      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < LANDMARK_ZONES.southWaystone.radius + pad;
+      Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < LANDMARK_ZONES.southWaystone.radius + pad ||
+      Math.hypot(x - SAMURAI_CAMP_ZONE.x, z - SAMURAI_CAMP_ZONE.z) < SAMURAI_CAMP_ZONE.radius + pad;
 
     // Expanded Whispering Forest density
     for (let i = 0; i < 48; i++) {
@@ -1292,6 +1298,11 @@ export function buildWorld(
   scene.add(ambientParticles);
 
   // =========================================================================
+  // 12A. SAMURAI GROUP ENCAMPMENT & TIMBER SHELTER
+  // =========================================================================
+  const samuraiCamp = buildSamuraiCamp(scene, toonGradientMap, addCollider, rng);
+
+  // =========================================================================
   // 12B. STATIC ARCHITECTURE BATCHING & MATRIX FREEZE (MASSIVE DRAW-CALL CUT!)
   // =========================================================================
   batchStaticMeshes(scene, [scene], { cellSize: 56, minShadowRadius: 0.42 });
@@ -1371,6 +1382,7 @@ export function buildWorld(
 
   const updateLandmarksAndWaypoints = (dt: number, elapsed: number) => {
     landmarks.update(dt, elapsed);
+    samuraiCamp.update(dt, elapsed);
     for (let i = 0; i < waypointSpireRefs.length; i++) {
       const ref = waypointSpireRefs[i];
       const bob = Math.sin(elapsed * 2.1 + ref.phase) * 0.16;

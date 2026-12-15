@@ -3,6 +3,7 @@ import {
   CONFIG,
   ECLIPSE_ARENA,
   LANDMARK_ZONES,
+  SAMURAI_CAMP_ZONE,
   SHRINE_ARENA,
   VILLAGE_ZONE,
   WATER_ARENA,
@@ -420,6 +421,7 @@ export function buildInstancedFoliage(
       Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < 9.0 ||
       Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < 8.0 ||
       Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < 7.5 ||
+      Math.hypot(x - SAMURAI_CAMP_ZONE.x, z - SAMURAI_CAMP_ZONE.z) < 13.8 ||
       getPathFactor(x, z) > 0.32 ||
       getTerrainSlope(x, z) > 0.65
     ) {
@@ -663,6 +665,7 @@ export function buildInstancedFoliage(
       Math.hypot(x - LANDMARK_ZONES.swOrchardWell.x, z - LANDMARK_ZONES.swOrchardWell.z) < 9.5 ||
       Math.hypot(x - LANDMARK_ZONES.eastCrystalCavern.x, z - LANDMARK_ZONES.eastCrystalCavern.z) < 8.5 ||
       Math.hypot(x - LANDMARK_ZONES.southWaystone.x, z - LANDMARK_ZONES.southWaystone.z) < 8.0 ||
+      Math.hypot(x - SAMURAI_CAMP_ZONE.x, z - SAMURAI_CAMP_ZONE.z) < 14.5 ||
       getPathFactor(x, z) > 0.28 ||
       getTerrainSlope(x, z) > 0.55
     );

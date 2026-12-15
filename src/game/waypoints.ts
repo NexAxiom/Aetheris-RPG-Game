@@ -1,6 +1,7 @@
 import {
   ECLIPSE_ARENA,
   LANDMARK_ZONES,
+  SAMURAI_CAMP_ZONE,
   SHRINE_ARENA,
   VILLAGE_ZONE,
   WATER_ARENA,
@@ -292,6 +293,7 @@ export const MAP_REGION_LABELS: MapRegionLabel[] = [
   { id: 'shrine', name: 'Crimson Peak', x: 0, z: -114, size: 'md' },
   { id: 'waterfall', name: 'Emerald Cascade', x: WATERFALL_ZONE.poolX - 6, z: WATERFALL_ZONE.poolZ + 22, size: 'sm' },
   { id: 'highlands', name: 'Starlight Highlands', x: 76, z: -84, size: 'sm' },
+  { id: 'samurai_camp', name: 'Ronin Camp', x: SAMURAI_CAMP_ZONE.x, z: SAMURAI_CAMP_ZONE.z + 16, size: 'sm' },
   { id: 'glade', name: 'Sakura Meadow', x: 18, z: 112, size: 'sm' },
 ];
 
@@ -307,6 +309,7 @@ export function getRegionNameAt(x: number, z: number): string {
   if (Math.hypot(x - ECLIPSE_ARENA.x, z - ECLIPSE_ARENA.z) < 34) return 'Eclipse Sanctum';
   if (Math.hypot(x - WATERFALL_ZONE.poolX, z - WATERFALL_ZONE.poolZ) < 32) return 'Emerald Cascade';
   if (Math.hypot(x - 35, z - 30) < 28) return 'Crystal Lake';
+  if (Math.hypot(x - SAMURAI_CAMP_ZONE.x, z - SAMURAI_CAMP_ZONE.z) < 22) return 'Ronin Camp';
   if (Math.hypot(x - LANDMARK_ZONES.neRuins.x, z - LANDMARK_ZONES.neRuins.z) < 28) return 'Starlight Highlands';
   if (Math.hypot(x - LANDMARK_ZONES.westStones.x, z - LANDMARK_ZONES.westStones.z) < 28) return 'Western Wilds';
   if (Math.hypot(x - LANDMARK_ZONES.southGlade.x, z - LANDMARK_ZONES.southGlade.z) < 28) return 'Sakura Meadow';

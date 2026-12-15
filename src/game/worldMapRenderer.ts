@@ -4,6 +4,7 @@ import {
   ECLIPSE_ARENA,
   LANDMARK_ZONES,
   PATH_POLYLINES,
+  SAMURAI_CAMP_ZONE,
   SHRINE_ARENA,
   VILLAGE_ZONE,
   WATER_ARENA,
@@ -438,6 +439,41 @@ export function getGenshinStyleWorldMapCanvas(): HTMLCanvasElement {
   drawStoneCircle(LANDMARK_ZONES.southGlade.x, LANDMARK_ZONES.southGlade.z, 7.0, 'rgba(188, 86, 86, 0.52)');
   drawStoneCircle(LANDMARK_ZONES.neHighlandArch.x, LANDMARK_ZONES.neHighlandArch.z, 6.8);
 
+  // Ronin Samurai Encampment footprint (earthen courtyard + timber shelter roof + rear palisade)
+  {
+    const [scx, scy] = toPx(SAMURAI_CAMP_ZONE.x, SAMURAI_CAMP_ZONE.z);
+    ctx.save();
+    ctx.fillStyle = 'rgba(218, 198, 158, 0.84)';
+    ctx.strokeStyle = 'rgba(148, 62, 54, 0.62)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(scx, scy, scaleR(11.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Main Jinya shelter tiled roof footprint
+    const [rx, ry] = toPx(SAMURAI_CAMP_ZONE.x - 1.6, SAMURAI_CAMP_ZONE.z - 5.2);
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(-0.34);
+    ctx.fillStyle = 'rgba(34, 28, 24, 0.25)';
+    ctx.fillRect(-scaleR(3.6) + 1.4, -scaleR(2.6) + 1.6, scaleR(7.2), scaleR(5.2));
+    ctx.fillStyle = '#474f5e';
+    ctx.strokeStyle = '#991b1b';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-scaleR(3.6), -scaleR(2.6), scaleR(7.2), scaleR(5.2));
+    ctx.strokeRect(-scaleR(3.6), -scaleR(2.6), scaleR(7.2), scaleR(5.2));
+    ctx.restore();
+
+    // Central campfire amber dot
+    const [fx, fy] = toPx(SAMURAI_CAMP_ZONE.x + 1.2, SAMURAI_CAMP_ZONE.z + 1.4);
+    ctx.fillStyle = '#ea580c';
+    ctx.beginPath();
+    ctx.arc(fx, fy, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   // =========================================================================
   // 5. WATERCOLOR TREE CANOPY CLUSTERS & SAKURA BLOSSOM GROVES
   // =========================================================================
@@ -506,6 +542,7 @@ export function getGenshinStyleWorldMapCanvas(): HTMLCanvasElement {
         Math.hypot(wx - ECLIPSE_ARENA.x, wz - ECLIPSE_ARENA.z) < 32 ||
         Math.hypot(wx - VILLAGE_ZONE.x, wz - VILLAGE_ZONE.z) < 42 ||
         Math.hypot(wx - WATERFALL_ZONE.poolX, wz - WATERFALL_ZONE.poolZ) < 22 ||
+        Math.hypot(wx - SAMURAI_CAMP_ZONE.x, wz - SAMURAI_CAMP_ZONE.z) < 20 ||
         getPathFactor(wx, wz) > 0.22 ||
         getTerrainSlope(wx, wz) > 0.52
       ) {

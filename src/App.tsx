@@ -78,6 +78,7 @@ export default function App() {
 
   const canOpenOverlay = () => {
     if (document.body.classList.contains('boss-cutscene-active')) return false;
+    if (document.body.classList.contains('samurai-ult-active')) return false;
     if (document.body.classList.contains('player-defeat-blur')) return false;
     const dialogue = document.getElementById('rpg-dialogue-box');
     if (dialogue?.classList.contains('visible')) return false;
@@ -498,6 +499,47 @@ export default function App() {
 
       {/* Luminous Aether Warp Flash on Waypoint Teleport */}
       <div id="teleport-flash" className={teleportFlash ? 'active' : ''} aria-hidden="true" />
+
+      {/* Interactive Slow-Mo Counter Ring for 3-Samurai Cinematic Squad Combo */}
+      <div
+        id="samurai-ult-prompt"
+        role="button"
+        tabIndex={0}
+        aria-label="Counter Incoming Samurai Strike"
+      >
+        <div id="samurai-ult-sub">STRIKE 1 / 3</div>
+        <div className="samurai-ult-ring-wrap">
+          <svg className="samurai-ult-svg" viewBox="0 0 80 80" aria-hidden="true">
+            <circle className="samurai-ult-track" cx="40" cy="40" r="34" />
+            <circle
+              id="samurai-ult-ring"
+              className="samurai-ult-progress"
+              cx="40"
+              cy="40"
+              r="34"
+            />
+          </svg>
+          <div className="samurai-ult-core">
+            <svg
+              className="samurai-ult-blade-icon"
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 20l6-6m10-10l-9 9m-2-2l4 4" />
+              <path d="M20 20l-6-6M4 4l9 9m2-2l-4 4" />
+            </svg>
+            <span id="samurai-ult-label">COUNTER</span>
+          </div>
+        </div>
+        <div className="samurai-ult-hint">TAP / J / SPACE</div>
+      </div>
 
       {/* Left: Virtual Joystick */}
       <div id="joystick-zone">
