@@ -158,7 +158,11 @@ interface SamuraiUnit {
   strafeDir: 1 | -1;
   strafeSwapTimer: number;
   walkPhase: number;
+  backPhase: number;
+  strafePhase: number;
   moveSpeedNorm: number;
+  localVelFwd: number;
+  localVelSide: number;
   gaitSign: number;
   deathTimer: number;
   respawnTimer: number;
@@ -346,7 +350,11 @@ export function createSamuraiGroup(
       strafeDir: i % 2 === 0 ? 1 : -1,
       strafeSwapTimer: 2.2 + i * 0.7,
       walkPhase: i * 1.6,
+      backPhase: i * 1.4,
+      strafePhase: i * 1.9,
       moveSpeedNorm: 0,
+      localVelFwd: 0,
+      localVelSide: 0,
       gaitSign: 1,
       deathTimer: 0,
       respawnTimer: 0,
@@ -590,7 +598,7 @@ export function createSamuraiGroup(
       }
     }
     if (anyNewlyAlerted && groupAlertSoundCooldown <= 0) {
-      callbacks.audio.playKatanaDraw();
+      callbacks.audio.playSamuraiUnsheathe(false);
       groupAlertSoundCooldown = 3.0;
     }
   }
@@ -738,8 +746,8 @@ export function createSamuraiGroup(
       squadUlt.actorStartPos[0].z - playerPos.z,
     );
 
-    callbacks.audio.playKatanaDraw();
-    callbacks.audio.playBossWindup();
+    callbacks.audio.playSamuraiUnsheathe(true);
+    callbacks.audio.playSamuraiClash(false);
     callbacks.vfx.triggerShake(0.18);
     return true;
   }
@@ -808,10 +816,10 @@ export function createSamuraiGroup(
         isFinal ? 'guard-break' : 'parry',
       );
       if (isFinal) {
+        callbacks.audio.playSamuraiClash(true);
         callbacks.audio.playCounterSlash();
-        callbacks.audio.playGuardBreak();
       } else {
-        callbacks.audio.playBossParry();
+        callbacks.audio.playSamuraiClash(false);
       }
 
       // Compute knockback destination away from Kael
@@ -1015,7 +1023,7 @@ export function createSamuraiGroup(
           advanceUltPhase('STRIKE_1_RESOLVE', 0.44);
           if (a1 && a1.state !== 'DEAD') {
             a1.ultPose = 'slash_r';
-            callbacks.audio.playSwordSwing(3);
+            callbacks.audio.playSamuraiSlash('heavy');
             callbacks.vfx.spawnSlashArc(
               a1.pos,
               a1.yaw,
@@ -1125,7 +1133,7 @@ export function createSamuraiGroup(
           advanceUltPhase('STRIKE_2_RESOLVE', 0.44);
           if (a2 && a2.state !== 'DEAD') {
             a2.ultPose = 'slash_l';
-            callbacks.audio.playSwordSwing(2);
+            callbacks.audio.playSamuraiSlash('heavy');
             callbacks.vfx.spawnSlashArc(
               a2.pos,
               a2.yaw,
@@ -1195,6 +1203,7 @@ export function createSamuraiGroup(
 
           if (squadUlt.confidenceSurge && !squadUlt.confidenceCalloutShown && p > 0.35) {
             squadUlt.confidenceCalloutShown = true;
+            callbacks.audio.playSamuraiClash(true);
             callbacks.audio.playBossRoar();
             callbacks.vfx.spawnBurst(a3.pos, 0xf43f5e, 18, 2.4);
             callbacks.vfx.spawnBurst(a3.pos, 0xfde047, 12, 1.9);
@@ -1268,7 +1277,7 @@ export function createSamuraiGroup(
             const slashColor = squadUlt.confidenceSurge ? 0xf43f5e : a3.preset.slashColor;
 
             callbacks.audio.playBossSlam();
-            callbacks.audio.playSwordSwing(3);
+            callbacks.audio.playSamuraiSlash('heavy');
             callbacks.vfx.spawnSlashArc(
               a3.pos,
               a3.yaw,
@@ -1385,7 +1394,7 @@ export function createSamuraiGroup(
       u.moveKind = 'iai_dash';
       u.pendingComboFollowup = false;
       enterState(u, 'IAI_CHARGE', 0.56);
-      callbacks.audio.playKatanaDraw();
+      callbacks.audio.playSamuraiUnsheathe(true);
       return;
     }
 
@@ -1636,12 +1645,24 @@ export function createSamuraiGroup(
     }
 
     const speed = u.moveSpeedNorm;
+    const fwdAmt = Math.max(0, u.localVelFwd);
+    const backAmt = Math.max(0, -u.localVelFwd);
+    const sideAbs = Math.abs(u.localVelSide);
+    const sideSign = u.localVelSide >= 0 ? 1 : -1;
+    const actualSpeedMps = Math.hypot(u.localVelFwd, u.localVelSide) * 4.3;
+
     if (speed > 0.04) {
       const freq = lerp(6.8, 10.6, smoothstep01((speed - 0.32) / 0.45));
-      u.walkPhase += dt * freq * clamp(speed, 0.35, 1.35) * u.gaitSign;
+      u.walkPhase += dt * freq * clamp(speed, 0.35, 1.35);
+    }
+    if (actualSpeedMps > 0.12) {
+      // Exact 1:1 ground-speed-locked footstep phase (zero foot-skating!)
+      // Half-stride length at legAmp=0.56 is ~0.83m; at backstep legAmp=0.42 is ~0.64m
+      u.strafePhase += dt * (actualSpeedMps / 0.83) * Math.PI;
+      u.backPhase += dt * (actualSpeedMps / 0.64) * Math.PI;
     }
 
-    const runBlend = smoothstep01((speed - 0.32) / 0.38);
+    const runBlend = smoothstep01((fwdAmt - 0.32) / 0.38);
     const stride = Math.sin(u.walkPhase) * clamp(speed, 0, 1);
     const strideCos = Math.cos(u.walkPhase) * clamp(speed, 0, 1);
     const breathe = Math.sin(elapsed * 2.1 + u.homeYaw * 3.1);
@@ -1863,72 +1884,158 @@ export function createSamuraiGroup(
         u.state === 'CIRCLE' ||
         u.state === 'RETREAT_SPACE')
     ) {
-      blendRate = 17.5;
-      const doubleBounce = Math.abs(stride);
-      const bounceAmp = lerp(0.036, 0.076, runBlend);
-      const strideDrop = lerp(0.018, 0.068, runBlend);
-      bodyY = doubleBounce * bounceAmp - strideDrop;
+      // Directional locomotion weights computed from actual local-space movement (zero treadmill/ice-skate!)
+      const dirSum = fwdAmt + backAmt + sideAbs;
+      const useDirectional = (u.state === 'CIRCLE' || u.state === 'RETREAT_SPACE') && dirSum > 0.06;
 
-      pelvisX = lerp(0.03, 0.09, runBlend);
-      pelvisY = -stride * lerp(0.11, 0.19, runBlend);
-      pelvisZ = stride * lerp(0.022, 0.044, runBlend);
+      if (!useDirectional) {
+        // Classic athletic forward patrol walk & combat sprint
+        blendRate = 17.5;
+        const doubleBounce = Math.abs(stride);
+        const bounceAmp = lerp(0.036, 0.076, runBlend);
+        const strideDrop = lerp(0.018, 0.068, runBlend);
+        bodyY = doubleBounce * bounceAmp - strideDrop;
 
-      const combatStanceBias = u.alerted ? 0.1 : 0.0;
-      torsoX = lerp(0.05, 0.21, runBlend) + combatStanceBias + Math.abs(strideCos) * 0.022;
-      torsoY = stride * lerp(0.14, 0.24, runBlend) + (u.alerted ? 0.12 : 0);
-      torsoZ = -stride * lerp(0.022, 0.045, runBlend);
+        pelvisX = lerp(0.03, 0.09, runBlend);
+        pelvisY = -stride * lerp(0.11, 0.19, runBlend);
+        pelvisZ = stride * lerp(0.022, 0.044, runBlend);
 
-      headX = -torsoX * 0.62 - 0.02;
-      headY = -torsoY * 0.48;
+        const combatStanceBias = u.alerted ? 0.1 : 0.0;
+        torsoX = lerp(0.05, 0.21, runBlend) + combatStanceBias + Math.abs(strideCos) * 0.022;
+        torsoY = stride * lerp(0.14, 0.24, runBlend) + (u.alerted ? 0.12 : 0);
+        torsoZ = -stride * lerp(0.022, 0.045, runBlend);
 
-      const legAmp = lerp(0.54, 0.88, runBlend);
-      lLegX = stride * legAmp;
-      rLegX = -stride * legAmp;
-      lLegZ = -0.04;
-      rLegZ = 0.04;
+        headX = -torsoX * 0.62 - 0.02;
+        headY = -torsoY * 0.48;
 
-      const kneeSwingAmp = lerp(0.64, 1.08, runBlend);
-      const kneePlantAmp = lerp(0.14, 0.24, runBlend);
-      lShinX = Math.max(0, -strideCos) * kneeSwingAmp + Math.max(0, stride) * kneePlantAmp + 0.08;
-      rShinX = Math.max(0, strideCos) * kneeSwingAmp + Math.max(0, -stride) * kneePlantAmp + 0.08;
+        const legAmp = lerp(0.54, 0.88, runBlend);
+        lLegX = stride * legAmp;
+        rLegX = -stride * legAmp;
+        lLegZ = -0.04;
+        rLegZ = 0.04;
 
-      if (!u.alerted) {
-        lArmX = -stride * 0.46;
-        lArmZ = -0.09;
-        lForeX = -0.22 - Math.max(0, stride) * 0.14;
+        const kneeSwingAmp = lerp(0.64, 1.08, runBlend);
+        const kneePlantAmp = lerp(0.14, 0.24, runBlend);
+        lShinX = Math.max(0, -strideCos) * kneeSwingAmp + Math.max(0, stride) * kneePlantAmp + 0.08;
+        rShinX = Math.max(0, strideCos) * kneeSwingAmp + Math.max(0, -stride) * kneePlantAmp + 0.08;
 
-        rArmX = 0.14 + stride * 0.28;
-        rArmZ = 0.12;
-        rForeX = -0.28;
-        katanaX = DEFAULT_KATANA_X + 0.18;
-        katanaZ = 0.07;
-      } else if (u.state === 'RETREAT_SPACE' || u.state === 'CIRCLE') {
-        bodyY -= 0.07;
-        torsoX = 0.16;
-        torsoY = u.state === 'CIRCLE' ? u.strafeDir * 0.26 : 0.22;
-        headY = -torsoY * 0.68;
+        if (!u.alerted) {
+          lArmX = -stride * 0.46;
+          lArmZ = -0.09;
+          lForeX = -0.22 - Math.max(0, stride) * 0.14;
 
-        lArmX = -0.62 + breathe * 0.04;
+          rArmX = 0.14 + stride * 0.28;
+          rArmZ = 0.12;
+          rForeX = -0.28;
+          katanaX = DEFAULT_KATANA_X + 0.18;
+          katanaZ = 0.07;
+        } else {
+          lArmX = -stride * 0.78 - 0.1;
+          lArmZ = -0.16;
+          lForeX = -0.84 - Math.max(0, stride) * 0.2;
+
+          rArmX = 0.46 + stride * 0.24;
+          rArmZ = 0.22;
+          rForeX = -0.48;
+          katanaX = DEFAULT_KATANA_X + 0.34;
+          katanaZ = 0.14;
+        }
+      } else {
+        // =====================================================================
+        // AAA GROUNDED SAMURAI STRAFING & BACKPEDAL (HIP-TURN + FOOT-PLANT IK)
+        // =====================================================================
+        // Lower body turns cleanly into the travel direction so legs take real,
+        // speed-locked grounded walking steps, while upper torso, head & katana
+        // counter-rotate to stay locked onto Kael — zero floating, zero skating!
+        blendRate = 16.5;
+        const isBackingUp = backAmt > 0.14 && backAmt > sideAbs * 0.85;
+        const moveBlend = clamp(actualSpeedMps / 1.4, 0.25, 1.0);
+
+        if (isBackingUp) {
+          // Grounded tactical Samurai backpedal (compact heel-reaching steps)
+          const bSin = Math.sin(u.backPhase) * moveBlend;
+          const bCos = Math.cos(u.backPhase) * moveBlend;
+          const legAmp = 0.44;
+
+          pelvisX = -0.04;
+          pelvisY = clamp(sideSign * 0.36, -0.42, 0.42) + bSin * 0.1;
+          pelvisZ = -bSin * 0.025;
+
+          lLegX = -bSin * legAmp - 0.05;
+          rLegX = bSin * legAmp - 0.05;
+          lLegZ = -0.05;
+          rLegZ = 0.05;
+          // Planted support leg stays firm & nearly straight; swinging leg lifts knee to clear ground
+          lShinX = 0.16 + Math.max(0, bCos) * 0.54;
+          rShinX = 0.16 + Math.max(0, -bCos) * 0.54;
+
+          bodyPitch = -0.03 * moveBlend;
+          bodyRoll = 0;
+
+          torsoX = 0.2 + breathe * 0.018;
+          torsoY = -pelvisY * 0.78 + 0.14;
+          torsoZ = -pelvisZ * 0.8;
+          headX = -torsoX * 0.72 - 0.02;
+          headY = -(pelvisY + torsoY) * 0.85;
+        } else {
+          // Grounded Left / Right / Diagonal Strafe:
+          // Turn pelvis into the travel heading so legs stride naturally along the ground!
+          const travelYaw = Math.atan2(u.localVelSide, Math.max(0.06, u.localVelFwd));
+          const clampedHipYaw = clamp(travelYaw, -1.24, 1.24); // up to ~71 deg into travel axis
+          const sSin = Math.sin(u.strafePhase) * moveBlend;
+          const sCos = Math.cos(u.strafePhase) * moveBlend;
+          const legAmp = 0.56;
+
+          pelvisX = 0.04;
+          pelvisY = clampedHipYaw - sSin * 0.1;
+          pelvisZ = sSin * 0.025;
+
+          // Real grounded walking stride along the turned pelvis direction!
+          lLegX = sSin * legAmp - 0.05;
+          rLegX = -sSin * legAmp - 0.05;
+          lLegZ = -0.045;
+          rLegZ = 0.045;
+          // Support foot stays straight & firmly planted; swinging foot bends knee crisply
+          lShinX = 0.12 + Math.max(0, -sCos) * 0.64 + Math.max(0, sSin) * 0.1;
+          rShinX = 0.12 + Math.max(0, sCos) * 0.64 + Math.max(0, -sSin) * 0.1;
+
+          bodyPitch = 0.02;
+          bodyRoll = -sideSign * 0.035 * moveBlend;
+
+          // Counter-rotate upper torso & head right back toward Kael!
+          torsoX = 0.17 + breathe * 0.018;
+          torsoY = -pelvisY * 0.76;
+          torsoZ = -pelvisZ * 0.75;
+          headX = -torsoX * 0.72 - 0.02;
+          headY = -(pelvisY + torsoY) * 0.92;
+        }
+
+        // EXACT Forward-Kinematics Ground-Contact Lock:
+        // Compute vertical reach of both legs so the lowest (planted) sole ALWAYS sits flush on y = 0!
+        const lReach =
+          0.02 +
+          0.36 * Math.cos(lLegX) * Math.cos(lLegZ) +
+          0.42 * Math.cos(lLegX + lShinX) * Math.cos(lLegZ);
+        const rReach =
+          0.02 +
+          0.36 * Math.cos(rLegX) * Math.cos(rLegZ) +
+          0.42 * Math.cos(rLegX + rShinX) * Math.cos(rLegZ);
+        const lowestFootReach = Math.max(lReach, rReach);
+        bodyY = (lowestFootReach - 0.8) * u.preset.heightScale;
+
+        // Poised two-handed Chūdan-no-Kamae katana guard locked onto Kael
+        const guardBob = Math.sin(isBackingUp ? u.backPhase : u.strafePhase) * 0.032 * moveBlend;
+        lArmX = -0.62 + breathe * 0.035 + guardBob;
         lArmY = 0.44;
-        lArmZ = -0.16;
-        lForeX = -0.82;
+        lArmZ = -0.15;
+        lForeX = -0.84;
 
-        rArmX = -0.52 + breathe * 0.04;
+        rArmX = -0.52 + breathe * 0.035 - guardBob;
         rArmY = -0.28;
         rArmZ = 0.22;
-        rForeX = -0.68;
+        rForeX = -0.7;
         katanaX = DEFAULT_KATANA_X - 0.12;
         katanaZ = -0.18;
-      } else {
-        lArmX = -stride * 0.78 - 0.1;
-        lArmZ = -0.16;
-        lForeX = -0.84 - Math.max(0, stride) * 0.2;
-
-        rArmX = 0.46 + stride * 0.24;
-        rArmZ = 0.22;
-        rForeX = -0.48;
-        katanaX = DEFAULT_KATANA_X + 0.34;
-        katanaZ = 0.14;
       }
     } else if (u.state === 'IDLE_GUARD') {
       blendRate = 10.0;
@@ -1985,57 +2092,92 @@ export function createSamuraiGroup(
       katanaX = DEFAULT_KATANA_X - 0.12;
       katanaZ = -0.2;
     } else if (u.state === 'EVADE_BACKSTEP') {
-      blendRate = 26.0;
+      // 3-beat athletic Samurai back-hop: push-off -> tucked mid-air spring -> grounded landing absorb
+      blendRate = 24.0;
       const p = clamp(1 - u.stateTimer / u.stateDuration, 0, 1);
       const hopArc = Math.sin(p * Math.PI);
-      bodyY = hopArc * 0.22 - 0.1;
-      bodyPitch = lerp(-0.18, 0.08, p);
-      pelvisX = -0.12;
-      torsoX = 0.26;
-      torsoY = 0.28;
-      headX = -0.22;
-      headY = -0.25;
+      const landAbsorb = p > 0.72 ? smoothstep01((p - 0.72) / 0.28) : 0;
 
-      lLegX = -0.58 * hopArc - 0.22;
-      lShinX = 0.92 * hopArc + 0.28;
-      rLegX = 0.42 * hopArc + 0.18;
-      rShinX = 0.72 * hopArc + 0.22;
+      bodyY = hopArc * 0.2 - 0.11 - landAbsorb * 0.06;
+      bodyPitch = lerp(-0.14, 0.06, p);
+      pelvisX = lerp(-0.1, 0.06, p);
+      pelvisY = 0.24;
+      torsoX = lerp(0.24, 0.2, p);
+      torsoY = -0.06;
+      headX = -0.2;
+      headY = -0.18;
 
-      lArmX = -0.82;
-      lArmY = 0.35;
-      lForeX = -0.96;
-
-      rArmX = -0.24;
-      rArmY = -0.32;
-      rArmZ = 0.34;
-      rForeX = -0.62;
-      katanaX = DEFAULT_KATANA_X + 0.1;
-      katanaZ = -0.35;
-    } else if (u.state === 'EVADE_SIDESTEP') {
-      blendRate = 28.0;
-      const p = clamp(1 - u.stateTimer / u.stateDuration, 0, 1);
-      const dashPeak = Math.sin(p * Math.PI);
-      bodyY = -0.16 + dashPeak * 0.08;
-      bodyRoll = -u.evadeSideSign * 0.26 * dashPeak;
-      torsoX = 0.34;
-      torsoY = u.evadeSideSign * 0.42;
-      headX = -0.26;
-      headY = -torsoY * 0.7;
-
-      lLegX = -0.68;
-      lShinX = 0.95;
-      rLegX = 0.56;
-      rShinX = 0.52;
+      if (p < 0.28) {
+        // Push-off launch from front foot
+        const t0 = p / 0.28;
+        lLegX = lerp(-0.34, 0.22, t0);
+        lShinX = lerp(0.55, 0.2, t0);
+        rLegX = lerp(0.28, -0.32, t0);
+        rShinX = lerp(0.38, 0.78, t0);
+      } else if (p < 0.76) {
+        // Mid-air athletic tuck
+        lLegX = -0.52 * hopArc - 0.16;
+        lShinX = 0.88 * hopArc + 0.28;
+        rLegX = 0.36 * hopArc + 0.14;
+        rShinX = 0.74 * hopArc + 0.24;
+      } else {
+        // Wide-stance landing cushion
+        lLegX = lerp(-0.42, -0.34, landAbsorb);
+        lShinX = lerp(0.7, 0.56, landAbsorb);
+        rLegX = lerp(0.32, 0.3, landAbsorb);
+        rShinX = lerp(0.54, 0.44, landAbsorb);
+      }
+      lLegZ = -0.12;
+      rLegZ = 0.12;
 
       lArmX = -0.78;
-      lArmZ = -0.22;
-      lForeX = -0.92;
+      lArmY = 0.42;
+      lForeX = -0.94;
 
-      rArmX = 0.68;
+      rArmX = -0.34;
+      rArmY = -0.3;
+      rArmZ = 0.3;
+      rForeX = -0.68;
+      katanaX = DEFAULT_KATANA_X - 0.06;
+      katanaZ = -0.28;
+    } else if (u.state === 'EVADE_SIDESTEP') {
+      // Explosive hip-turned sidestep dash (hips turn into dash direction, chest stays on Kael!)
+      blendRate = 25.0;
+      const p = clamp(1 - u.stateTimer / u.stateDuration, 0, 1);
+      const dashPeak = Math.sin(p * Math.PI);
+      const landAbsorb = p > 0.7 ? smoothstep01((p - 0.7) / 0.3) : 0;
+      const dirSign = Math.abs(u.localVelSide) > 0.05 ? sideSign : u.evadeSideSign;
+
+      pelvisY = dirSign * 1.15;
+      torsoX = 0.28;
+      torsoY = -dirSign * 0.86;
+      headX = -0.22;
+      headY = -dirSign * 0.26;
+      bodyRoll = -dirSign * 0.14 * dashPeak;
+
+      // Athletic forward-lunge stride along the turned pelvis direction (zero awkward crab splay!)
+      lLegX = -0.58 * dashPeak - 0.18;
+      lShinX = 0.72 * dashPeak + 0.34;
+      rLegX = 0.48 * dashPeak + 0.16;
+      rShinX = 0.56 * dashPeak + 0.26;
+      lLegZ = -0.05;
+      rLegZ = 0.05;
+
+      const lReach = 0.02 + 0.36 * Math.cos(lLegX) + 0.42 * Math.cos(lLegX + lShinX);
+      const rReach = 0.02 + 0.36 * Math.cos(rLegX) + 0.42 * Math.cos(rLegX + rShinX);
+      bodyY = (Math.max(lReach, rReach) - 0.8) * u.preset.heightScale + dashPeak * 0.06 - landAbsorb * 0.04;
+
+      lArmX = -0.74;
+      lArmY = 0.36;
+      lArmZ = -0.2;
+      lForeX = -0.9;
+
+      rArmX = -0.22 + dashPeak * 0.55;
+      rArmY = -0.24;
       rArmZ = 0.28;
-      rForeX = -0.4;
-      katanaX = DEFAULT_KATANA_X + 0.48;
-      katanaZ = 0.18;
+      rForeX = -0.52;
+      katanaX = DEFAULT_KATANA_X + 0.24 * dashPeak;
+      katanaZ = -dirSign * 0.22;
     } else if (u.state === 'IAI_CHARGE') {
       blendRate = 20.0;
       const p = clamp(1 - u.stateTimer / u.stateDuration, 0, 1);
@@ -2631,7 +2773,7 @@ export function createSamuraiGroup(
           computeSteeredDirection(u, retGoalX, retGoalZ, colliders, dt, 2.8);
           desiredMoveX = _steerOut.x;
           desiredMoveZ = _steerOut.z;
-          moveSpeed = distToPlayer < 5.2 ? 2.55 : 1.1;
+          moveSpeed = distToPlayer < 5.2 ? 1.95 : 1.05;
 
           u.stateTimer -= dt;
           if (u.stateTimer <= 0) {
@@ -2708,7 +2850,7 @@ export function createSamuraiGroup(
           computeSteeredDirection(u, orbitGoalX, orbitGoalZ, colliders, dt, 3.0);
           desiredMoveX = _steerOut.x;
           desiredMoveZ = _steerOut.z;
-          moveSpeed = 2.65;
+          moveSpeed = 2.15;
           break;
         }
 
@@ -2757,7 +2899,9 @@ export function createSamuraiGroup(
             const isOverhead = u.moveKind === 'overhead_heavy';
             const isIai = u.moveKind === 'iai_dash';
 
-            callbacks.audio.playSwordSwing(isOverhead || isIai ? 3 : isSecondHit ? 2 : 1);
+            callbacks.audio.playSamuraiSlash(
+              isOverhead || isIai ? 'heavy' : isSecondHit ? 'light' : 'medium',
+            );
             callbacks.vfx.spawnSlashArc(
               u.pos,
               u.yaw,
@@ -2865,11 +3009,19 @@ export function createSamuraiGroup(
         }
       }
 
-      // Apply steered movement
+      // Apply steered movement & project velocity into the Samurai's local forward/lateral frame
       u.pos.x += desiredMoveX * moveSpeed * dt;
       u.pos.z += desiredMoveZ * moveSpeed * dt;
       const targetSpeedNorm = clamp(moveSpeed / 4.3, 0, 1.15);
-      u.moveSpeedNorm = lerp(u.moveSpeedNorm, targetSpeedNorm, 1 - Math.exp(-11 * dt));
+      const speedAlpha = 1 - Math.exp(-11 * dt);
+      u.moveSpeedNorm = lerp(u.moveSpeedNorm, targetSpeedNorm, speedAlpha);
+
+      const sinYaw = Math.sin(u.yaw);
+      const cosYaw = Math.cos(u.yaw);
+      const targetLocalFwd = clamp(((desiredMoveX * sinYaw + desiredMoveZ * cosYaw) * moveSpeed) / 4.3, -1.15, 1.15);
+      const targetLocalSide = clamp(((desiredMoveX * cosYaw - desiredMoveZ * sinYaw) * moveSpeed) / 4.3, -1.15, 1.15);
+      u.localVelFwd = lerp(u.localVelFwd, targetLocalFwd, speedAlpha);
+      u.localVelSide = lerp(u.localVelSide, targetLocalSide, speedAlpha);
 
       resolveCollisionsAndBounds(u, colliders);
 
@@ -2950,7 +3102,7 @@ export function createSamuraiGroup(
     }
 
     if (hitCount > 0) {
-      callbacks.audio.playHitImpact(isHeavy || isCounter);
+      callbacks.audio.playSamuraiSteelHit(isHeavy || isCounter);
       callbacks.vfx.hitStopTimer = isCounter ? 0.075 : isHeavy ? 0.055 : 0.032;
       callbacks.vfx.triggerShake(isCounter ? 0.24 : isHeavy ? 0.16 : 0.09);
     }

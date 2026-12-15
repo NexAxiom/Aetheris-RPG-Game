@@ -2260,6 +2260,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   const unlockAudio = () => {
     audio.init();
     if (audio.ctx && audio.ctx.state === 'suspended') audio.ctx.resume();
+    audio.resumeActiveBgm();
   };
   listen(window, 'touchstart', unlockAudio, { once: true });
   listen(window, 'mousedown', unlockAudio, { once: true });
@@ -4369,7 +4370,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
     if (player.comboWindow > 0) player.comboWindow = Math.max(0, player.comboWindow - dt);
 
-    if (!getActiveBoss() && player.hp < player.maxHp) {
+    if (
+      !getActiveBoss() &&
+      !samuraiGroup.isAnyAggro() &&
+      !samuraiUltActive &&
+      player.hp < player.maxHp
+    ) {
       player.hp = Math.min(player.maxHp, player.hp + 4.5 * dt);
       updatePlayerHPUI();
     }
@@ -4838,7 +4844,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       comboStep: player.comboStep,
       comboWindow: player.comboWindow,
       attackKind: player.attackKind,
-      inCombat: !!getActiveBoss(),
+      inCombat: !!getActiveBoss() || samuraiGroup.isAnyAggro(),
     });
 
     if (player.onGround && speedNorm > 0.16 && player.dashTimer <= 0) {
@@ -5936,6 +5942,24 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
     }
 
+    // Dynamic Samurai Group Battle BGM (Aberrant Shogun) <-> Peaceful Exploration BGM (Forgotten Keep)
+    if (
+      getActiveBoss() === null &&
+      storyState.endingMode === 'NONE' &&
+      !player.dead &&
+      !openingIntro.active &&
+      !bossIntro.active &&
+      !bossDeath.active &&
+      !sealCutscene.active &&
+      !vaelorUltCinematicActive
+    ) {
+      if (samuraiGroup.isAnyAggro()) {
+        audio.setMusicTrack('samurai');
+      } else if (audio.currentTrack === 'samurai') {
+        audio.setMusicTrack('explore');
+      }
+    }
+
     const inVaelorUlt =
       vaelor.engaged && !vaelor.dead && vaelor.state === 'BEAM_ULTIMATE_CINEMATIC' && !player.dead;
     if (inVaelorUlt && !vaelorUltCinematicActive) {
@@ -6204,6 +6228,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     samuraiGroup.abortUlt();
     document.body.classList.remove('samurai-ult-active');
     samuraiUltPromptEl?.classList.remove('visible', 'surge');
+    audio.setMusicTrack('explore');
 
     const landY = getWalkableHeight(wp.spawnX, wp.spawnZ);
     player.pos.set(wp.spawnX, landY, wp.spawnZ);

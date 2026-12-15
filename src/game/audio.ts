@@ -1,9 +1,11 @@
-export type MusicTrack = 'explore' | 'kurogane' | 'mizuchi' | 'vaelor' | 'ending';
+export type MusicTrack = 'explore' | 'samurai' | 'kurogane' | 'mizuchi' | 'vaelor' | 'ending';
 
 export class AudioEngine {
   ctx: AudioContext | null = null;
   masterGain: GainNode | null = null;
   exploreGain: GainNode | null = null;
+  exploreBgmGain: GainNode | null = null;
+  samuraiBgmGain: GainNode | null = null;
   kuroganeGain: GainNode | null = null;
   mizuchiGain: GainNode | null = null;
   vaelorGain: GainNode | null = null;
@@ -31,8 +33,19 @@ export class AudioEngine {
     respawnReveal?: AudioBuffer;
     vaelorChargedLaser?: AudioBuffer;
     vaelorLaserZap?: AudioBuffer;
+    samuraiUnsheathe?: AudioBuffer;
+    samuraiSlice?: AudioBuffer;
+    samuraiClash?: AudioBuffer;
   } = {};
   private activeVaelorChargeSrc: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private exploreBgmEl: HTMLAudioElement | null = null;
+  private exploreBgmSource: MediaElementAudioSourceNode | null = null;
+  private exploreBgmFailed = false;
+  private exploreBgmPauseTimer: number | null = null;
+  private samuraiBgmEl: HTMLAudioElement | null = null;
+  private samuraiBgmSource: MediaElementAudioSourceNode | null = null;
+  private samuraiBgmFailed = false;
+  private samuraiBgmPauseTimer: number | null = null;
   private bossBgmEl: HTMLAudioElement | null = null;
   private bossBgmSource: MediaElementAudioSourceNode | null = null;
   private bossBgmFailed = false;
@@ -46,6 +59,14 @@ export class AudioEngine {
     return !!this.bossBgmEl && !this.bossBgmFailed;
   }
 
+  private useCustomExploreBgm(): boolean {
+    return !!this.exploreBgmEl && !this.exploreBgmFailed;
+  }
+
+  private useCustomSamuraiBgm(): boolean {
+    return !!this.samuraiBgmEl && !this.samuraiBgmFailed;
+  }
+
   init() {
     if (this.unlocked) return;
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -57,8 +78,16 @@ export class AudioEngine {
     this.masterGain.connect(this.ctx.destination);
 
     this.exploreGain = this.ctx.createGain();
-    this.exploreGain.gain.value = this.currentTrack === 'explore' ? 0.25 : 0.0001;
+    this.exploreGain.gain.value = 0.0001;
     this.exploreGain.connect(this.masterGain);
+
+    this.exploreBgmGain = this.ctx.createGain();
+    this.exploreBgmGain.gain.value = 0.0001;
+    this.exploreBgmGain.connect(this.masterGain);
+
+    this.samuraiBgmGain = this.ctx.createGain();
+    this.samuraiBgmGain.gain.value = 0.0001;
+    this.samuraiBgmGain.connect(this.masterGain);
 
     this.kuroganeGain = this.ctx.createGain();
     this.kuroganeGain.gain.value = 0.0001;
@@ -90,6 +119,54 @@ export class AudioEngine {
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
     this.noiseBuffer = buf;
     this.unlocked = true;
+
+    // Stream peaceful open-world exploration BGM (The Forgotten Keep)
+    try {
+      const exploreBgm = new Audio('/audio/explore-bgm.mp3');
+      exploreBgm.loop = true;
+      exploreBgm.preload = 'auto';
+      exploreBgm.crossOrigin = 'anonymous';
+      exploreBgm.addEventListener('error', () => {
+        this.exploreBgmFailed = true;
+        if (this.currentTrack === 'explore' && this.exploreGain && this.ctx) {
+          this.exploreGain.gain.setTargetAtTime(0.25, this.ctx.currentTime, 0.45);
+        }
+      });
+      this.exploreBgmEl = exploreBgm;
+      this.exploreBgmSource = this.ctx.createMediaElementSource(exploreBgm);
+      this.exploreBgmSource.connect(this.exploreBgmGain);
+
+      if (this.currentTrack === 'explore') {
+        this.exploreBgmGain.gain.setTargetAtTime(0.42, this.ctx.currentTime, 0.65);
+        exploreBgm.play().catch(() => {});
+      }
+    } catch {
+      this.exploreBgmFailed = true;
+      if (this.currentTrack === 'explore') {
+        this.exploreGain.gain.value = 0.25;
+      }
+    }
+
+    // Stream Samurai Group battle BGM (Aberrant Shogun)
+    try {
+      const samBgm = new Audio('/audio/samurai-bgm.mp3');
+      samBgm.loop = true;
+      samBgm.preload = 'auto';
+      samBgm.crossOrigin = 'anonymous';
+      samBgm.addEventListener('error', () => {
+        this.samuraiBgmFailed = true;
+      });
+      this.samuraiBgmEl = samBgm;
+      this.samuraiBgmSource = this.ctx.createMediaElementSource(samBgm);
+      this.samuraiBgmSource.connect(this.samuraiBgmGain);
+
+      if (this.currentTrack === 'samurai') {
+        this.samuraiBgmGain.gain.setTargetAtTime(0.52, this.ctx.currentTime, 0.35);
+        samBgm.play().catch(() => {});
+      }
+    } catch {
+      this.samuraiBgmFailed = true;
+    }
 
     // Stream epic custom boss battle BGM through Web Audio masterGain for smooth fades & mute support
     try {
@@ -129,7 +206,10 @@ export class AudioEngine {
         | 'hitTree'
         | 'respawnReveal'
         | 'vaelorChargedLaser'
-        | 'vaelorLaserZap';
+        | 'vaelorLaserZap'
+        | 'samuraiUnsheathe'
+        | 'samuraiSlice'
+        | 'samuraiClash';
       url: string;
     }[] = [
       { key: 'slash', url: '/audio/sword-slash.mp3' },
@@ -142,6 +222,9 @@ export class AudioEngine {
       { key: 'respawnReveal', url: '/audio/respawn-reveal.mp3' },
       { key: 'vaelorChargedLaser', url: '/audio/vaelor-charged-laser.mp3' },
       { key: 'vaelorLaserZap', url: '/audio/vaelor-laser-zap.mp3' },
+      { key: 'samuraiUnsheathe', url: '/audio/samurai-unsheathe.mp3' },
+      { key: 'samuraiSlice', url: '/audio/samurai-slice.mp3' },
+      { key: 'samuraiClash', url: '/audio/samurai-clash.mp3' },
     ];
     files.forEach(({ key, url }) => {
       fetch(url)
@@ -257,6 +340,40 @@ export class AudioEngine {
     this.stopVaelorChargeSfx();
     this.intervals.forEach((id) => window.clearInterval(id));
     this.intervals = [];
+    if (this.exploreBgmPauseTimer !== null) {
+      window.clearTimeout(this.exploreBgmPauseTimer);
+      this.exploreBgmPauseTimer = null;
+    }
+    if (this.exploreBgmEl) {
+      this.exploreBgmEl.pause();
+      this.exploreBgmEl.src = '';
+      this.exploreBgmEl = null;
+    }
+    if (this.exploreBgmSource) {
+      try {
+        this.exploreBgmSource.disconnect();
+      } catch {
+        // ignore disconnect errors during teardown
+      }
+      this.exploreBgmSource = null;
+    }
+    if (this.samuraiBgmPauseTimer !== null) {
+      window.clearTimeout(this.samuraiBgmPauseTimer);
+      this.samuraiBgmPauseTimer = null;
+    }
+    if (this.samuraiBgmEl) {
+      this.samuraiBgmEl.pause();
+      this.samuraiBgmEl.src = '';
+      this.samuraiBgmEl = null;
+    }
+    if (this.samuraiBgmSource) {
+      try {
+        this.samuraiBgmSource.disconnect();
+      } catch {
+        // ignore disconnect errors during teardown
+      }
+      this.samuraiBgmSource = null;
+    }
     if (this.bossBgmPauseTimer !== null) {
       window.clearTimeout(this.bossBgmPauseTimer);
       this.bossBgmPauseTimer = null;
@@ -286,10 +403,21 @@ export class AudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.enabled ? 0.82 : 0.0, this.ctx.currentTime, 0.08);
     }
-    if (this.enabled && this.isBossTrack(this.currentTrack) && this.useCustomBossBgm() && this.bossBgmEl?.paused) {
-      this.bossBgmEl.play().catch(() => {});
+    if (this.enabled) {
+      this.resumeActiveBgm();
     }
     return this.enabled;
+  }
+
+  resumeActiveBgm() {
+    if (!this.enabled || !this.unlocked) return;
+    if (this.currentTrack === 'explore' && this.useCustomExploreBgm() && this.exploreBgmEl?.paused) {
+      this.exploreBgmEl.play().catch(() => {});
+    } else if (this.currentTrack === 'samurai' && this.useCustomSamuraiBgm() && this.samuraiBgmEl?.paused) {
+      this.samuraiBgmEl.play().catch(() => {});
+    } else if (this.isBossTrack(this.currentTrack) && this.useCustomBossBgm() && this.bossBgmEl?.paused) {
+      this.bossBgmEl.play().catch(() => {});
+    }
   }
 
   toggle(): boolean {
@@ -299,13 +427,17 @@ export class AudioEngine {
   setMusicTrack(track: MusicTrack) {
     if (this.currentTrack === track) return;
     const wasBoss = this.isBossTrack(this.currentTrack);
+    const wasSamurai = this.currentTrack === 'samurai';
     const isBoss = this.isBossTrack(track);
     this.currentTrack = track;
     if (!this.ctx || !this.exploreGain || !this.kuroganeGain || !this.mizuchiGain || !this.vaelorGain || !this.endingGain) return;
     const now = this.ctx.currentTime;
+    const useCustomExplore = this.useCustomExploreBgm();
+    const useCustomSamurai = this.useCustomSamuraiBgm();
     const useCustomBoss = this.useCustomBossBgm();
 
-    this.exploreGain.gain.setTargetAtTime(track === 'explore' ? 0.25 : 0.0001, now, 0.55);
+    // Silence legacy synth explore loop whenever custom peaceful exploration BGM is active
+    this.exploreGain.gain.setTargetAtTime(!useCustomExplore && track === 'explore' ? 0.25 : 0.0001, now, 0.55);
     this.endingGain.gain.setTargetAtTime(track === 'ending' ? 0.30 : 0.0001, now, 0.75);
 
     // Silence legacy synth boss loops whenever the custom orchestral boss BGM is active
@@ -313,6 +445,52 @@ export class AudioEngine {
     this.mizuchiGain.gain.setTargetAtTime(!useCustomBoss && track === 'mizuchi' ? 0.32 : 0.0001, now, 0.45);
     this.vaelorGain.gain.setTargetAtTime(!useCustomBoss && track === 'vaelor' ? 0.34 : 0.0001, now, 0.45);
 
+    // Peaceful Exploration BGM (The Forgotten Keep)
+    if (this.exploreBgmGain && this.exploreBgmEl && useCustomExplore) {
+      if (track === 'explore') {
+        if (this.exploreBgmPauseTimer !== null) {
+          window.clearTimeout(this.exploreBgmPauseTimer);
+          this.exploreBgmPauseTimer = null;
+        }
+        this.exploreBgmEl.play().catch(() => {});
+        this.exploreBgmGain.gain.setTargetAtTime(0.42, now, 0.65);
+      } else {
+        this.exploreBgmGain.gain.setTargetAtTime(0.0001, now, 0.42);
+        if (this.exploreBgmPauseTimer !== null) window.clearTimeout(this.exploreBgmPauseTimer);
+        this.exploreBgmPauseTimer = window.setTimeout(() => {
+          if (this.currentTrack !== 'explore' && this.exploreBgmEl) {
+            this.exploreBgmEl.pause();
+          }
+          this.exploreBgmPauseTimer = null;
+        }, 1600);
+      }
+    }
+
+    // Samurai Group Combat BGM (Aberrant Shogun)
+    if (this.samuraiBgmGain && this.samuraiBgmEl && useCustomSamurai) {
+      if (track === 'samurai') {
+        if (this.samuraiBgmPauseTimer !== null) {
+          window.clearTimeout(this.samuraiBgmPauseTimer);
+          this.samuraiBgmPauseTimer = null;
+        }
+        if (!wasSamurai && this.samuraiBgmEl.paused) {
+          this.samuraiBgmEl.currentTime = 0;
+        }
+        this.samuraiBgmEl.play().catch(() => {});
+        this.samuraiBgmGain.gain.setTargetAtTime(0.52, now, 0.36);
+      } else {
+        this.samuraiBgmGain.gain.setTargetAtTime(0.0001, now, 0.45);
+        if (this.samuraiBgmPauseTimer !== null) window.clearTimeout(this.samuraiBgmPauseTimer);
+        this.samuraiBgmPauseTimer = window.setTimeout(() => {
+          if (this.currentTrack !== 'samurai' && this.samuraiBgmEl) {
+            this.samuraiBgmEl.pause();
+          }
+          this.samuraiBgmPauseTimer = null;
+        }, 1600);
+      }
+    }
+
+    // Major Boss Battle BGM
     if (this.bossBgmGain && this.bossBgmEl && useCustomBoss) {
       if (isBoss) {
         if (this.bossBgmPauseTimer !== null) {
@@ -348,7 +526,7 @@ export class AudioEngine {
 
     this.intervals.push(
       window.setInterval(() => {
-        if (!this.ctx || !this.enabled || this.ctx.state !== 'running' || this.currentTrack !== 'explore' || !this.exploreGain) return;
+        if (!this.ctx || !this.enabled || this.ctx.state !== 'running' || this.currentTrack !== 'explore' || !this.exploreGain || this.useCustomExploreBgm()) return;
         const now = this.ctx.currentTime;
         const bar = Math.floor(this.exploreStep / 8) % exploreArp.length;
         const idx = this.exploreStep % 8;
@@ -1647,6 +1825,61 @@ export class AudioEngine {
       ng.connect(this.sfxGain);
       src.start(now);
       src.stop(now + 0.6);
+    }
+  }
+
+  playSamuraiUnsheathe(intense = false) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.samuraiUnsheathe) {
+      const rate = intense
+        ? 0.91 + (Math.random() - 0.5) * 0.05
+        : 1.02 + (Math.random() - 0.5) * 0.08;
+      this.playSfxBuffer(this.sfxBuffers.samuraiUnsheathe, intense ? 1.05 : 0.92, rate);
+      return;
+    }
+    this.playKatanaDraw();
+  }
+
+  playSamuraiSlash(intensity: 'light' | 'medium' | 'heavy' = 'medium') {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.samuraiSlice) {
+      const rate =
+        intensity === 'light'
+          ? 1.12 + (Math.random() - 0.5) * 0.08
+          : intensity === 'heavy'
+            ? 0.85 + (Math.random() - 0.5) * 0.06
+            : 0.98 + (Math.random() - 0.5) * 0.08;
+      const vol = intensity === 'heavy' ? 0.86 : intensity === 'light' ? 0.66 : 0.76;
+      this.playSfxBuffer(this.sfxBuffers.samuraiSlice, vol, rate);
+      return;
+    }
+    this.playSwordSwing(intensity === 'heavy' ? 3 : intensity === 'light' ? 2 : 1);
+  }
+
+  playSamuraiClash(isPerfect = false) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (this.sfxBuffers.samuraiClash) {
+      const rate = isPerfect
+        ? 1.06 + (Math.random() - 0.5) * 0.05
+        : 0.96 + (Math.random() - 0.5) * 0.08;
+      this.playSfxBuffer(this.sfxBuffers.samuraiClash, isPerfect ? 0.94 : 0.8, rate);
+      if (isPerfect && this.sfxBuffers.parry) {
+        this.playSfxBuffer(this.sfxBuffers.parry, 0.52, 1.18);
+      }
+      return;
+    }
+    this.playBossParry();
+  }
+
+  playSamuraiSteelHit(isHeavy = false) {
+    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    this.playHitImpact(isHeavy);
+    if (this.sfxBuffers.samuraiClash) {
+      this.playSfxBuffer(
+        this.sfxBuffers.samuraiClash,
+        isHeavy ? 0.48 : 0.34,
+        (isHeavy ? 0.94 : 1.14) + (Math.random() - 0.5) * 0.08,
+      );
     }
   }
 }
