@@ -5757,6 +5757,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     arenaEngagementState.vaelor = vaelor.engaged;
     world.updateBossArenas(dt, elapsed, arenaEngagementState);
     world.updateWildlife(dt, elapsed, player.pos, nightFactor);
+    audio.updateNightAmbience(nightFactor);
 
     world.shrineRuneRing.rotation.y = elapsed * (kurogane.engaged ? 0.55 : 0.12);
     world.waterRuneRing.rotation.y = -elapsed * (mizuchi.engaged ? 0.65 : 0.14);

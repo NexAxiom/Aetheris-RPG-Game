@@ -3,6 +3,7 @@ export type MusicTrack = 'explore' | 'samurai' | 'kurogane' | 'mizuchi' | 'vaelo
 export class AudioEngine {
   ctx: AudioContext | null = null;
   masterGain: GainNode | null = null;
+  musicBusGain: GainNode | null = null;
   exploreGain: GainNode | null = null;
   exploreBgmGain: GainNode | null = null;
   samuraiBgmGain: GainNode | null = null;
@@ -11,6 +12,7 @@ export class AudioEngine {
   vaelorGain: GainNode | null = null;
   endingGain: GainNode | null = null;
   bossBgmGain: GainNode | null = null;
+  nightAmbienceGain: GainNode | null = null;
   sfxGain: GainNode | null = null;
   noiseBuffer: AudioBuffer | null = null;
   enabled = true;
@@ -36,6 +38,9 @@ export class AudioEngine {
     samuraiUnsheathe?: AudioBuffer;
     samuraiSlice?: AudioBuffer;
     samuraiClash?: AudioBuffer;
+    stepGrass?: AudioBuffer;
+    stepGround?: AudioBuffer;
+    stepWater?: AudioBuffer;
   } = {};
   private activeVaelorChargeSrc: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
   private exploreBgmEl: HTMLAudioElement | null = null;
@@ -50,6 +55,21 @@ export class AudioEngine {
   private bossBgmSource: MediaElementAudioSourceNode | null = null;
   private bossBgmFailed = false;
   private bossBgmPauseTimer: number | null = null;
+  private readonly nightAmbienceUrls = [
+    '/audio/night-ambience-1.mp3',
+    '/audio/night-ambience-2.mp3',
+    '/audio/night-ambience-3.mp3',
+  ];
+  private nightAmbienceEl: HTMLAudioElement | null = null;
+  private nightAmbienceSource: MediaElementAudioSourceNode | null = null;
+  private nightAmbienceFailed = false;
+  private nightAmbiencePauseTimer: number | null = null;
+  private nightTrackIndex = Math.floor(Math.random() * 3);
+  private nightAmbienceLoadedIdx = -1;
+  private wasNightActive = false;
+  private hasPlayedNightOnce = false;
+  private currentNightFactor = 0;
+  private groundStepIdx = 0;
 
   private isBossTrack(track: MusicTrack): boolean {
     return track === 'kurogane' || track === 'mizuchi' || track === 'vaelor';
@@ -74,40 +94,48 @@ export class AudioEngine {
     this.ctx = new AudioCtx();
 
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = this.enabled ? 0.82 : 0.0;
+    this.masterGain.gain.value = 0.82;
     this.masterGain.connect(this.ctx.destination);
+
+    this.musicBusGain = this.ctx.createGain();
+    this.musicBusGain.gain.value = this.enabled ? 1.0 : 0.0;
+    this.musicBusGain.connect(this.masterGain);
 
     this.exploreGain = this.ctx.createGain();
     this.exploreGain.gain.value = 0.0001;
-    this.exploreGain.connect(this.masterGain);
+    this.exploreGain.connect(this.musicBusGain);
 
     this.exploreBgmGain = this.ctx.createGain();
     this.exploreBgmGain.gain.value = 0.0001;
-    this.exploreBgmGain.connect(this.masterGain);
+    this.exploreBgmGain.connect(this.musicBusGain);
 
     this.samuraiBgmGain = this.ctx.createGain();
     this.samuraiBgmGain.gain.value = 0.0001;
-    this.samuraiBgmGain.connect(this.masterGain);
+    this.samuraiBgmGain.connect(this.musicBusGain);
 
     this.kuroganeGain = this.ctx.createGain();
     this.kuroganeGain.gain.value = 0.0001;
-    this.kuroganeGain.connect(this.masterGain);
+    this.kuroganeGain.connect(this.musicBusGain);
 
     this.mizuchiGain = this.ctx.createGain();
     this.mizuchiGain.gain.value = 0.0001;
-    this.mizuchiGain.connect(this.masterGain);
+    this.mizuchiGain.connect(this.musicBusGain);
 
     this.vaelorGain = this.ctx.createGain();
     this.vaelorGain.gain.value = 0.0001;
-    this.vaelorGain.connect(this.masterGain);
+    this.vaelorGain.connect(this.musicBusGain);
 
     this.endingGain = this.ctx.createGain();
     this.endingGain.gain.value = this.currentTrack === 'ending' ? 0.30 : 0.0001;
-    this.endingGain.connect(this.masterGain);
+    this.endingGain.connect(this.musicBusGain);
 
     this.bossBgmGain = this.ctx.createGain();
     this.bossBgmGain.gain.value = 0.0001;
-    this.bossBgmGain.connect(this.masterGain);
+    this.bossBgmGain.connect(this.musicBusGain);
+
+    this.nightAmbienceGain = this.ctx.createGain();
+    this.nightAmbienceGain.gain.value = 0.0001;
+    this.nightAmbienceGain.connect(this.masterGain);
 
     this.sfxGain = this.ctx.createGain();
     this.sfxGain.gain.value = 0.68;
@@ -138,7 +166,7 @@ export class AudioEngine {
 
       if (this.currentTrack === 'explore') {
         this.exploreBgmGain.gain.setTargetAtTime(0.42, this.ctx.currentTime, 0.65);
-        exploreBgm.play().catch(() => {});
+        if (this.enabled) exploreBgm.play().catch(() => {});
       }
     } catch {
       this.exploreBgmFailed = true;
@@ -162,7 +190,7 @@ export class AudioEngine {
 
       if (this.currentTrack === 'samurai') {
         this.samuraiBgmGain.gain.setTargetAtTime(0.52, this.ctx.currentTime, 0.35);
-        samBgm.play().catch(() => {});
+        if (this.enabled) samBgm.play().catch(() => {});
       }
     } catch {
       this.samuraiBgmFailed = true;
@@ -183,10 +211,26 @@ export class AudioEngine {
 
       if (this.isBossTrack(this.currentTrack)) {
         this.bossBgmGain.gain.setTargetAtTime(0.56, this.ctx.currentTime, 0.35);
-        bgm.play().catch(() => {});
+        if (this.enabled) bgm.play().catch(() => {});
       }
     } catch {
       this.bossBgmFailed = true;
+    }
+
+    // Lazily load rotating Night Nature Ambience tracks (3 distinct environments, rotates each night)
+    try {
+      const nightEl = new Audio();
+      nightEl.loop = true;
+      nightEl.preload = 'none';
+      nightEl.crossOrigin = 'anonymous';
+      nightEl.addEventListener('error', () => {
+        this.nightAmbienceFailed = true;
+      });
+      this.nightAmbienceEl = nightEl;
+      this.nightAmbienceSource = this.ctx.createMediaElementSource(nightEl);
+      this.nightAmbienceSource.connect(this.nightAmbienceGain);
+    } catch {
+      this.nightAmbienceFailed = true;
     }
 
     this.loadCustomSfx();
@@ -209,7 +253,10 @@ export class AudioEngine {
         | 'vaelorLaserZap'
         | 'samuraiUnsheathe'
         | 'samuraiSlice'
-        | 'samuraiClash';
+        | 'samuraiClash'
+        | 'stepGrass'
+        | 'stepGround'
+        | 'stepWater';
       url: string;
     }[] = [
       { key: 'slash', url: '/audio/sword-slash.mp3' },
@@ -225,6 +272,9 @@ export class AudioEngine {
       { key: 'samuraiUnsheathe', url: '/audio/samurai-unsheathe.mp3' },
       { key: 'samuraiSlice', url: '/audio/samurai-slice.mp3' },
       { key: 'samuraiClash', url: '/audio/samurai-clash.mp3' },
+      { key: 'stepGrass', url: '/audio/step-grass.mp3' },
+      { key: 'stepGround', url: '/audio/step-ground.mp3' },
+      { key: 'stepWater', url: '/audio/step-water.mp3' },
     ];
     files.forEach(({ key, url }) => {
       fetch(url)
@@ -240,7 +290,7 @@ export class AudioEngine {
   }
 
   private playSfxBuffer(buffer: AudioBuffer, volume = 0.9, playbackRate = 1.0) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.playbackRate.setValueAtTime(playbackRate, this.ctx.currentTime);
@@ -265,7 +315,7 @@ export class AudioEngine {
       trackAsVaelorCharge?: boolean;
     } = {},
   ) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const rate = opts.playbackRate ?? 1.0;
     const vol = opts.volume ?? 0.9;
@@ -391,6 +441,23 @@ export class AudioEngine {
       }
       this.bossBgmSource = null;
     }
+    if (this.nightAmbiencePauseTimer !== null) {
+      window.clearTimeout(this.nightAmbiencePauseTimer);
+      this.nightAmbiencePauseTimer = null;
+    }
+    if (this.nightAmbienceEl) {
+      this.nightAmbienceEl.pause();
+      this.nightAmbienceEl.src = '';
+      this.nightAmbienceEl = null;
+    }
+    if (this.nightAmbienceSource) {
+      try {
+        this.nightAmbienceSource.disconnect();
+      } catch {
+        // ignore disconnect errors during teardown
+      }
+      this.nightAmbienceSource = null;
+    }
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -400,23 +467,43 @@ export class AudioEngine {
 
   setEnabled(value: boolean): boolean {
     this.enabled = value;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.enabled ? 0.82 : 0.0, this.ctx.currentTime, 0.08);
+    if (this.musicBusGain && this.ctx) {
+      this.musicBusGain.gain.setTargetAtTime(this.enabled ? 1.0 : 0.0, this.ctx.currentTime, 0.08);
+    }
+    if (this.nightAmbienceGain && this.ctx && this.currentNightFactor > 0.015) {
+      const duckForMusic =
+        this.enabled && (this.isBossTrack(this.currentTrack) || this.currentTrack === 'samurai');
+      const target =
+        this.currentNightFactor * (duckForMusic ? 0.14 : this.enabled && this.currentTrack === 'ending' ? 0.12 : 0.42);
+      this.nightAmbienceGain.gain.setTargetAtTime(Math.max(0.0001, target), this.ctx.currentTime, 0.25);
     }
     if (this.enabled) {
       this.resumeActiveBgm();
+    } else {
+      window.setTimeout(() => {
+        if (this.enabled) return;
+        this.exploreBgmEl?.pause();
+        this.samuraiBgmEl?.pause();
+        this.bossBgmEl?.pause();
+      }, 280);
     }
     return this.enabled;
   }
 
   resumeActiveBgm() {
-    if (!this.enabled || !this.unlocked) return;
-    if (this.currentTrack === 'explore' && this.useCustomExploreBgm() && this.exploreBgmEl?.paused) {
-      this.exploreBgmEl.play().catch(() => {});
-    } else if (this.currentTrack === 'samurai' && this.useCustomSamuraiBgm() && this.samuraiBgmEl?.paused) {
-      this.samuraiBgmEl.play().catch(() => {});
-    } else if (this.isBossTrack(this.currentTrack) && this.useCustomBossBgm() && this.bossBgmEl?.paused) {
-      this.bossBgmEl.play().catch(() => {});
+    if (!this.unlocked) return;
+    if (this.enabled) {
+      if (this.currentTrack === 'explore' && this.useCustomExploreBgm() && this.exploreBgmEl?.paused) {
+        this.exploreBgmEl.play().catch(() => {});
+      } else if (this.currentTrack === 'samurai' && this.useCustomSamuraiBgm() && this.samuraiBgmEl?.paused) {
+        this.samuraiBgmEl.play().catch(() => {});
+      } else if (this.isBossTrack(this.currentTrack) && this.useCustomBossBgm() && this.bossBgmEl?.paused) {
+        this.bossBgmEl.play().catch(() => {});
+      }
+    }
+    if (this.currentNightFactor > 0.015 && this.nightAmbienceEl && !this.nightAmbienceFailed && this.nightAmbienceEl.paused) {
+      this.ensureNightAmbienceTrack(this.nightTrackIndex);
+      this.nightAmbienceEl.play().catch(() => {});
     }
   }
 
@@ -452,7 +539,7 @@ export class AudioEngine {
           window.clearTimeout(this.exploreBgmPauseTimer);
           this.exploreBgmPauseTimer = null;
         }
-        this.exploreBgmEl.play().catch(() => {});
+        if (this.enabled) this.exploreBgmEl.play().catch(() => {});
         this.exploreBgmGain.gain.setTargetAtTime(0.42, now, 0.65);
       } else {
         this.exploreBgmGain.gain.setTargetAtTime(0.0001, now, 0.42);
@@ -476,7 +563,7 @@ export class AudioEngine {
         if (!wasSamurai && this.samuraiBgmEl.paused) {
           this.samuraiBgmEl.currentTime = 0;
         }
-        this.samuraiBgmEl.play().catch(() => {});
+        if (this.enabled) this.samuraiBgmEl.play().catch(() => {});
         this.samuraiBgmGain.gain.setTargetAtTime(0.52, now, 0.36);
       } else {
         this.samuraiBgmGain.gain.setTargetAtTime(0.0001, now, 0.45);
@@ -500,7 +587,7 @@ export class AudioEngine {
         if (!wasBoss || this.bossBgmEl.paused) {
           this.bossBgmEl.currentTime = 0;
         }
-        this.bossBgmEl.play().catch(() => {});
+        if (this.enabled) this.bossBgmEl.play().catch(() => {});
         this.bossBgmGain.gain.setTargetAtTime(0.56, now, 0.38);
       } else {
         this.bossBgmGain.gain.setTargetAtTime(0.0001, now, 0.45);
@@ -510,6 +597,67 @@ export class AudioEngine {
             this.bossBgmEl.pause();
           }
           this.bossBgmPauseTimer = null;
+        }, 1600);
+      }
+    }
+
+    // Re-apply ducking for night nature ambience when switching between combat and exploration
+    if (this.nightAmbienceGain && this.currentNightFactor > 0.015) {
+      const duckForMusic = this.enabled && (isBoss || track === 'samurai');
+      const target =
+        this.currentNightFactor * (duckForMusic ? 0.14 : this.enabled && track === 'ending' ? 0.12 : 0.42);
+      this.nightAmbienceGain.gain.setTargetAtTime(Math.max(0.0001, target), now, 0.55);
+    }
+  }
+
+  private ensureNightAmbienceTrack(idx: number) {
+    if (!this.nightAmbienceEl || this.nightAmbienceFailed) return;
+    if (this.nightAmbienceLoadedIdx === idx && this.nightAmbienceEl.src) return;
+    this.nightAmbienceLoadedIdx = idx;
+    this.nightAmbienceEl.src = this.nightAmbienceUrls[idx];
+    this.nightAmbienceEl.load();
+  }
+
+  updateNightAmbience(nightFactor: number) {
+    const clamped = Math.max(0, Math.min(1, nightFactor));
+    this.currentNightFactor = clamped;
+
+    // Rotate to a different nature soundscape each time a new night begins
+    if (!this.wasNightActive && clamped > 0.02) {
+      this.wasNightActive = true;
+      if (this.hasPlayedNightOnce) {
+        this.nightTrackIndex = (this.nightTrackIndex + 1) % this.nightAmbienceUrls.length;
+      }
+      this.hasPlayedNightOnce = true;
+    } else if (this.wasNightActive && clamped <= 0.005) {
+      this.wasNightActive = false;
+    }
+
+    if (!this.ctx || !this.nightAmbienceGain || !this.nightAmbienceEl || this.nightAmbienceFailed) return;
+    const now = this.ctx.currentTime;
+
+    if (clamped > 0.015) {
+      this.ensureNightAmbienceTrack(this.nightTrackIndex);
+      if (this.nightAmbiencePauseTimer !== null) {
+        window.clearTimeout(this.nightAmbiencePauseTimer);
+        this.nightAmbiencePauseTimer = null;
+      }
+      if (this.nightAmbienceEl.paused) {
+        this.nightAmbienceEl.play().catch(() => {});
+      }
+      const duckForMusic =
+        this.enabled && (this.isBossTrack(this.currentTrack) || this.currentTrack === 'samurai');
+      const target =
+        clamped * (duckForMusic ? 0.14 : this.enabled && this.currentTrack === 'ending' ? 0.12 : 0.42);
+      this.nightAmbienceGain.gain.setTargetAtTime(Math.max(0.0001, target), now, 0.7);
+    } else {
+      this.nightAmbienceGain.gain.setTargetAtTime(0.0001, now, 0.7);
+      if (!this.nightAmbienceEl.paused && this.nightAmbiencePauseTimer === null) {
+        this.nightAmbiencePauseTimer = window.setTimeout(() => {
+          if (this.currentNightFactor <= 0.015 && this.nightAmbienceEl) {
+            this.nightAmbienceEl.pause();
+          }
+          this.nightAmbiencePauseTimer = null;
         }, 1600);
       }
     }
@@ -827,9 +975,62 @@ export class AudioEngine {
   }
 
   playFootstep(surface = 'grass', isSprint = false) {
-    if (!this.ctx || !this.enabled || !this.noiseBuffer || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    const vol = isSprint ? 0.26 : 0.17;
+    const vol = isSprint ? 0.28 : 0.19;
+    const jitter = 0.88 + Math.random() * 0.22;
+
+    if (surface === 'grass' && this.sfxBuffers.stepGrass) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sfxBuffers.stepGrass;
+      src.playbackRate.setValueAtTime((isSprint ? 1.06 : 0.94) + (Math.random() - 0.5) * 0.12, now);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * 1.15 * jitter, now);
+      src.connect(g);
+      g.connect(this.sfxGain);
+      src.start(now);
+      return;
+    }
+
+    if ((surface === 'stone' || surface === 'dirt') && this.sfxBuffers.stepGround) {
+      // 4 crisp real footsteps inside step-ground.mp3 — cycle cleanly so strides never sound robotic
+      const slices: [number, number][] = [
+        [0.01, 0.30],
+        [0.52, 0.22],
+        [1.04, 0.18],
+        [1.53, 0.23],
+      ];
+      const [offset, dur] = slices[this.groundStepIdx % slices.length];
+      this.groundStepIdx = (this.groundStepIdx + 1) % slices.length;
+
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sfxBuffers.stepGround;
+      const baseRate = surface === 'dirt' ? 0.86 : 1.0;
+      src.playbackRate.setValueAtTime(baseRate + (isSprint ? 0.06 : 0) + (Math.random() - 0.5) * 0.09, now);
+      const g = this.ctx.createGain();
+      const stepGain = vol * (surface === 'dirt' ? 0.62 : 0.72) * jitter;
+      g.gain.setValueAtTime(stepGain, now);
+      g.gain.setValueAtTime(stepGain, now + Math.max(0.02, dur - 0.04));
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(g);
+      g.connect(this.sfxGain);
+      src.start(now, offset, dur);
+      return;
+    }
+
+    if (surface === 'water' && this.sfxBuffers.stepWater) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sfxBuffers.stepWater;
+      src.playbackRate.setValueAtTime((isSprint ? 1.08 : 0.94) + (Math.random() - 0.5) * 0.14, now);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * 1.18 * jitter, now);
+      src.connect(g);
+      g.connect(this.sfxGain);
+      src.start(now);
+      return;
+    }
+
+    if (!this.noiseBuffer) return;
     if (surface === 'wood') {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -872,7 +1073,7 @@ export class AudioEngine {
   }
 
   playJump() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -888,7 +1089,7 @@ export class AudioEngine {
   }
 
   playLand() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -904,7 +1105,7 @@ export class AudioEngine {
   }
 
   playDash() {
-    if (!this.ctx || !this.enabled || !this.noiseBuffer || !this.sfxGain) return;
+    if (!this.ctx || !this.noiseBuffer || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -925,7 +1126,7 @@ export class AudioEngine {
   }
 
   playSwordSwing(comboStep: number) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.slash) {
       const rate =
         comboStep === 1
@@ -959,7 +1160,7 @@ export class AudioEngine {
   }
 
   playHitImpact(isHeavy = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.impact) {
       const rate = isHeavy
         ? 0.88 + (Math.random() - 0.5) * 0.06
@@ -998,7 +1199,7 @@ export class AudioEngine {
   }
 
   playSkillWave() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.slash) {
       this.playSfxBuffer(this.sfxBuffers.slash, 0.92, 0.78);
     }
@@ -1025,7 +1226,7 @@ export class AudioEngine {
   }
 
   playBossWindup() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.parry) {
       this.playSfxBuffer(this.sfxBuffers.parry, 0.38, 1.28 + (Math.random() - 0.5) * 0.08);
     }
@@ -1044,7 +1245,7 @@ export class AudioEngine {
   }
 
   playBossSlam() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.powerPunch) {
       this.playSfxBuffer(this.sfxBuffers.powerPunch, 0.96, 0.92 + (Math.random() - 0.5) * 0.1);
     }
@@ -1063,7 +1264,7 @@ export class AudioEngine {
   }
 
   playBossRoar() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const flt = this.ctx.createBiquadFilter();
@@ -1083,7 +1284,7 @@ export class AudioEngine {
   }
 
   playHydroSpear() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.waterSplash) {
       this.playSfxBuffer(this.sfxBuffers.waterSplash, 0.46, 1.48 + (Math.random() - 0.5) * 0.14);
     }
@@ -1102,7 +1303,7 @@ export class AudioEngine {
   }
 
   playGeyserBlast() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.waterSplash) {
       this.playSfxBuffer(this.sfxBuffers.waterSplash, 0.96, 0.96 + (Math.random() - 0.5) * 0.12);
       return;
@@ -1128,7 +1329,7 @@ export class AudioEngine {
   }
 
   playMizuchiVortexBurst() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.waterSplash) {
       this.playSfxBuffer(this.sfxBuffers.waterSplash, 1.08, 0.84);
     }
@@ -1141,7 +1342,7 @@ export class AudioEngine {
   }
 
   playEclipseBurst(isHeavy = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.eclipseBlast) {
       const rate = isHeavy
         ? 0.84 + (Math.random() - 0.5) * 0.06
@@ -1172,7 +1373,7 @@ export class AudioEngine {
   }
 
   playTreeHit(isHeavy = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.hitTree) {
       const rate = isHeavy
         ? 0.9 + (Math.random() - 0.5) * 0.08
@@ -1195,7 +1396,7 @@ export class AudioEngine {
   }
 
   playPlayerDeath() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     [329.63, 246.94, 174.61].forEach((f, idx) => {
       if (!this.ctx || !this.sfxGain) return;
@@ -1216,7 +1417,7 @@ export class AudioEngine {
   }
 
   playRespawnReveal() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.respawnReveal) {
       this.playSfxBuffer(this.sfxBuffers.respawnReveal, 0.95, 1.0);
       return;
@@ -1225,7 +1426,7 @@ export class AudioEngine {
   }
 
   playVortexHum() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1242,7 +1443,7 @@ export class AudioEngine {
   }
 
   playPlayerHurt() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1258,7 +1459,7 @@ export class AudioEngine {
   }
 
   playVictoryFanfare() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
       if (!this.ctx || !this.sfxGain) return;
@@ -1277,7 +1478,7 @@ export class AudioEngine {
   }
 
   playSealShatter() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     [880, 1174.66, 1567.98, 2093.0].forEach((f, i) => {
       if (!this.ctx || !this.sfxGain) return;
@@ -1296,7 +1497,7 @@ export class AudioEngine {
   }
 
   playVaelorBeamCharge() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.vaelorLaserZap) {
       // Rising harmonic charge-up slice synced cleanly to VAELOR's ~0.95s post-teleport windup
       this.playSfxSlice(this.sfxBuffers.vaelorLaserZap, {
@@ -1316,7 +1517,7 @@ export class AudioEngine {
   }
 
   playLaserHum() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     this.stopVaelorChargeSfx();
     if (this.sfxBuffers.vaelorLaserZap) {
       // Deep celestial laser discharge for Stage 1 rotating Eclipse Light Beam
@@ -1352,7 +1553,7 @@ export class AudioEngine {
   }
 
   playVaelorSkyBeamStrike() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.vaelorLaserZap) {
       // Crisp pitch-varied laser discharge slice for Stage 2 vertical Sky-Falling Light Beams
       this.playSfxSlice(this.sfxBuffers.vaelorLaserZap, {
@@ -1374,7 +1575,7 @@ export class AudioEngine {
   }
 
   playVaelorUltimateCharge() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.vaelorChargedLaser) {
       // Dramatic rising turbine swell synced to Stage 3A's 2.65s Celestial Energy Orb summon
       this.playSfxSlice(this.sfxBuffers.vaelorChargedLaser, {
@@ -1393,7 +1594,7 @@ export class AudioEngine {
   }
 
   playVaelorUltimateThrow() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     this.stopVaelorChargeSfx();
     if (this.sfxBuffers.vaelorChargedLaser) {
       // Colossal charged-laser release & booming blast tail for Stage 3B overhead orb throw!
@@ -1411,7 +1612,7 @@ export class AudioEngine {
   }
 
   playSlowMoFinisher() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1428,7 +1629,7 @@ export class AudioEngine {
   }
 
   playVaelorDeathImplosion() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     this.stopVaelorChargeSfx();
     const now = this.ctx.currentTime;
     // Smooth, balanced celestial gravity-pull swell leading into the supernova (never clips)
@@ -1467,7 +1668,7 @@ export class AudioEngine {
   }
 
   playRestorationSwell() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     [261.63, 329.63, 392.0, 523.25, 659.25].forEach((f) => {
       if (!this.ctx || !this.sfxGain) return;
@@ -1486,7 +1687,7 @@ export class AudioEngine {
   }
 
   playDialogueTick() {
-    if (!this.ctx || !this.enabled || this.ctx.state !== 'running' || !this.sfxGain) return;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1502,7 +1703,7 @@ export class AudioEngine {
   }
 
   playKatanaDraw() {
-    if (!this.ctx || !this.enabled || this.ctx.state !== 'running' || !this.sfxGain) return;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.sfxGain) return;
     if (this.sfxBuffers.parry) {
       this.playSfxBuffer(this.sfxBuffers.parry, 0.82, 1.06);
       return;
@@ -1523,7 +1724,7 @@ export class AudioEngine {
   }
 
   playBossParry() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.parry) {
       this.playSfxBuffer(this.sfxBuffers.parry, 1.12, 1.04 + (Math.random() - 0.5) * 0.08);
     }
@@ -1546,7 +1747,7 @@ export class AudioEngine {
   }
 
   playGuardBreak() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.impact) {
       this.playSfxBuffer(this.sfxBuffers.impact, 1.15, 0.78);
     }
@@ -1572,7 +1773,7 @@ export class AudioEngine {
   }
 
   playHealChime() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     [523.25, 659.25, 783.99, 987.77, 1046.5].forEach((f, i) => {
       if (!this.ctx || !this.sfxGain) return;
@@ -1592,7 +1793,7 @@ export class AudioEngine {
   }
 
   playSupernovaExplosion() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     // Balanced warm sub-bass detonation drop (cinematic weight without clipping)
     const sub = this.ctx.createOscillator();
@@ -1634,7 +1835,7 @@ export class AudioEngine {
   }
 
   playElectricShock(heavy = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const dur = heavy ? 0.34 : 0.16;
 
@@ -1671,7 +1872,7 @@ export class AudioEngine {
   }
 
   playPerfectDodge() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     // Crisp anime time-dilation shimmer chord (crystalline high chime)
     [880, 1318.5, 1760].forEach((freq, i) => {
@@ -1707,7 +1908,7 @@ export class AudioEngine {
   }
 
   playCounterSlash() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.slash) {
       this.playSfxBuffer(this.sfxBuffers.slash, 0.96, 1.18);
     }
@@ -1731,7 +1932,7 @@ export class AudioEngine {
   }
 
   playLockOnToggle(locked: boolean) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1748,7 +1949,7 @@ export class AudioEngine {
   }
 
   playMapOpen(opening: boolean) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const freqs = opening ? [523.25, 783.99] : [659.25, 440.0];
     freqs.forEach((freq, idx) => {
@@ -1770,7 +1971,7 @@ export class AudioEngine {
   }
 
   playMapSelect() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1787,7 +1988,7 @@ export class AudioEngine {
   }
 
   playTeleport() {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     // Luminous ascending crystalline harp chord (Aether warp)
     [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
@@ -1829,7 +2030,7 @@ export class AudioEngine {
   }
 
   playSamuraiUnsheathe(intense = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.samuraiUnsheathe) {
       const rate = intense
         ? 0.91 + (Math.random() - 0.5) * 0.05
@@ -1841,7 +2042,7 @@ export class AudioEngine {
   }
 
   playSamuraiSlash(intensity: 'light' | 'medium' | 'heavy' = 'medium') {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.samuraiSlice) {
       const rate =
         intensity === 'light'
@@ -1857,7 +2058,7 @@ export class AudioEngine {
   }
 
   playSamuraiClash(isPerfect = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     if (this.sfxBuffers.samuraiClash) {
       const rate = isPerfect
         ? 1.06 + (Math.random() - 0.5) * 0.05
@@ -1872,7 +2073,7 @@ export class AudioEngine {
   }
 
   playSamuraiSteelHit(isHeavy = false) {
-    if (!this.ctx || !this.enabled || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxGain) return;
     this.playHitImpact(isHeavy);
     if (this.sfxBuffers.samuraiClash) {
       this.playSfxBuffer(

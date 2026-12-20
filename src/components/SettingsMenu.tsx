@@ -201,8 +201,8 @@ export function SettingsMenu({
 
               <div className="settings-row">
                 <div>
-                  <div className="settings-row-title">Sound & Music</div>
-                  <div className="settings-row-sub">Battle themes, sword impacts & ambient audio</div>
+                  <div className="settings-row-title">Background Music</div>
+                  <div className="settings-row-sub">Explore &amp; battle music (SFX &amp; night stay on)</div>
                 </div>
                 <button
                   type="button"
