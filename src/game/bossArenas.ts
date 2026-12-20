@@ -19,6 +19,7 @@ export interface BossArenasResult {
   shrineRuneRing: THREE.Group;
   waterRuneRing: THREE.Group;
   eclipseRuneRing: THREE.Group;
+  waterBarrierMesh: THREE.Mesh;
   eclipseBarrierMesh: THREE.Mesh;
   sanctumWaterMat: THREE.ShaderMaterial;
   sakuraPetals: THREE.Points;
@@ -1006,7 +1007,38 @@ export function buildBossArenas(
   let sanctumWaterMat: THREE.ShaderMaterial;
   let waterRuneRing: THREE.Group;
   let waterRunePrimaryMat: THREE.MeshBasicMaterial;
+  const createSealBarrierTexture = (): THREE.CanvasTexture => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const sCtx = c.getContext('2d');
+    if (sCtx) {
+      const grad = sCtx.createLinearGradient(0, 256, 0, 0);
+      grad.addColorStop(0.0, 'rgba(255,255,255,0.95)');
+      grad.addColorStop(0.22, 'rgba(255,255,255,0.52)');
+      grad.addColorStop(0.62, 'rgba(255,255,255,0.22)');
+      grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, 256, 256);
+
+      sCtx.fillStyle = 'rgba(255,255,255,0.34)';
+      for (let x = 0; x < 256; x += 32) {
+        sCtx.fillRect(x, 0, 2, 256);
+      }
+      sCtx.fillStyle = 'rgba(255,255,255,0.45)';
+      sCtx.fillRect(0, 238, 256, 6);
+      sCtx.fillRect(0, 204, 256, 2);
+      sCtx.fillRect(0, 148, 256, 1.5);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(4, 1);
+    return tex;
+  };
+
   let waterRuneAccentMat: THREE.MeshBasicMaterial;
+  let waterBarrierMesh: THREE.Mesh;
   let monsoonRain: THREE.Points;
   {
     const cx = WATER_ARENA.x;
@@ -1390,6 +1422,28 @@ export function buildBossArenas(
     );
     monsoonRain.visible = false;
     scene.add(monsoonRain);
+
+    // Tide Seal Barrier Cylinder (shares subtle rune-band texture with Eclipse Seal)
+    const wBarrierGeo = new THREE.CylinderGeometry(
+      WATER_ARENA.radius + 0.4,
+      WATER_ARENA.radius + 0.4,
+      18.0,
+      48,
+      1,
+      true,
+    );
+    const wBarrierMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      map: createSealBarrierTexture(),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    waterBarrierMesh = new THREE.Mesh(wBarrierGeo, wBarrierMat);
+    waterBarrierMesh.position.set(cx, wy + 8.6, cz);
+    scene.add(waterBarrierMesh);
   }
 
   // =========================================================================
@@ -1693,11 +1747,13 @@ export function buildBossArenas(
       true,
     );
     const barrierMat = new THREE.MeshBasicMaterial({
-      color: 0xa855f7,
+      color: 0xc084fc,
+      map: createSealBarrierTexture(),
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.3,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
     eclipseBarrierMesh = new THREE.Mesh(barrierGeo, barrierMat);
     eclipseBarrierMesh.position.set(cx, fy + 8.5, cz);
@@ -1743,6 +1799,7 @@ export function buildBossArenas(
   markDynamic(shrineRuneRing);
   markDynamic(waterRuneRing);
   markDynamic(eclipseRuneRing);
+  markDynamic(waterBarrierMesh);
   markDynamic(eclipseBarrierMesh);
   markDynamic(sakuraPetals);
   markDynamic(monsoonRain);
@@ -1833,6 +1890,7 @@ export function buildBossArenas(
     shrineRuneRing,
     waterRuneRing,
     eclipseRuneRing,
+    waterBarrierMesh,
     eclipseBarrierMesh,
     sanctumWaterMat,
     sakuraPetals,

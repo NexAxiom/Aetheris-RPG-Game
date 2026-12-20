@@ -173,6 +173,42 @@ export function CircularMinimap({ engineRef, onOpenFullMap }: CircularMinimapPro
         }
       }
 
+      // Draw Genshin-style golden diamond quest marker (clamped to rim when far away)
+      if (state?.trackedQuest) {
+        const rawX = (state.trackedQuest.x - px) * pxPerMeter;
+        const rawY = (state.trackedQuest.z - pz) * pxPerMeter;
+        const rawDist = Math.hypot(rawX, rawY);
+        const maxR = radius - 9;
+        const clamped = rawDist > maxR;
+        const qx = clamped ? cx + (rawX / rawDist) * maxR : cx + rawX;
+        const qy = clamped ? cy + (rawY / rawDist) * maxR : cy + rawY;
+
+        ctx.save();
+        ctx.translate(qx, qy);
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+        ctx.shadowBlur = 4;
+        ctx.fillStyle = 'rgba(18, 20, 30, 0.9)';
+        ctx.beginPath();
+        ctx.arc(0, 0, clamped ? 6.6 : 7.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(0, clamped ? -5.8 : -6.6);
+        ctx.lineTo(clamped ? 4.4 : 5.0, 0);
+        ctx.lineTo(0, clamped ? 5.8 : 6.6);
+        ctx.lineTo(clamped ? -4.4 : -5.0, 0);
+        ctx.closePath();
+        ctx.fillStyle = '#fde047';
+        ctx.fill();
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#fffbeb';
+        ctx.fill();
+        ctx.restore();
+      }
+
       // Draw translucent Genshin-style Camera View Cone
       const camAngle = Math.atan2(-Math.cos(cameraYaw), -Math.sin(cameraYaw));
       const coneSpread = 0.46;
@@ -601,22 +637,24 @@ export function FullScreenWorldMap({
             const live = mapState?.bossStates[boss.id];
             const isDefeated = live?.dead ?? false;
             const isSealed = live?.sealed ?? false;
+            const isQuestTarget = mapState?.trackedQuest?.bossId === boss.id;
             return (
               <button
                 key={boss.id}
                 type="button"
-                className={`wmap-boss-pin accent-${boss.accent} ${isDefeated ? 'defeated' : ''} ${isSealed ? 'sealed' : ''}`}
+                className={`wmap-boss-pin accent-${boss.accent} ${isDefeated ? 'defeated' : ''} ${isSealed ? 'sealed' : ''} ${isQuestTarget ? 'quest-target' : ''}`}
                 style={{ left: `${u * 100}%`, top: `${v * 100}%` }}
                 onClick={(e) => handleSelectBossDomain(boss, e)}
-                title={`${boss.name} · ${boss.domainName}`}
+                title={`${boss.name} · ${boss.domainName}${isQuestTarget ? ' (Active Quest)' : ''}`}
               >
+                {isQuestTarget && <span className="wmap-quest-ring" aria-hidden="true" />}
                 <span className="wmap-boss-icon" aria-hidden="true">
                   <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
                     <polygon
                       points="14,2.5 25.5,14 14,25.5 2.5,14"
                       fill="rgba(12, 16, 28, 0.9)"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
+                      stroke={isQuestTarget ? '#fde047' : 'currentColor'}
+                      strokeWidth={isQuestTarget ? '2.1' : '1.8'}
                     />
                     {isSealed ? (
                       <path
@@ -628,7 +666,7 @@ export function FullScreenWorldMap({
                     ) : (
                       <path
                         d="M14 7.5L17.5 14L14 20.5L10.5 14Z"
-                        fill="currentColor"
+                        fill={isQuestTarget ? '#fde047' : 'currentColor'}
                       />
                     )}
                   </svg>
@@ -823,7 +861,9 @@ export function FullScreenWorldMap({
                     <span className="wmap-note-value">
                       {selectedBossInfo.name} ·{' '}
                       {selectedBossLive.sealed
-                        ? 'Sealed (Collect Ember & Tide Shards)'
+                        ? selectedBossInfo.id === 'mizuchi'
+                          ? 'Sealed (Complete Chapter I · Defeat Kurogane)'
+                          : 'Sealed (Collect Ember & Tide Shards)'
                         : selectedBossLive.dead && selectedBossLive.respawnAt
                           ? `Respawning in ${formatCountdown(Math.max(0, selectedBossLive.respawnAt - nowMs))}`
                           : selectedBossLive.dead

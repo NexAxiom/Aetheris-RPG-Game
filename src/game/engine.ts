@@ -66,6 +66,16 @@ import { VFXManager } from './vfx';
 import { VillageNPC } from './village';
 import { buildWorld } from './world';
 import { MapLiveState, getWaypointById } from './waypoints';
+import {
+  MAIN_QUESTS,
+  QuestId,
+  QuestLiveEntry,
+  QuestSnapshot,
+  computeQuestStatuses,
+  getNextAvailableQuestId,
+  getQuestByBossId,
+  getQuestById,
+} from './quests';
 import { SamuraiUltSnapshot, createSamuraiGroup } from './samuraiGroup';
 import { SamuraiVariantId } from './samuraiModels';
 
@@ -141,6 +151,10 @@ export interface AetherisEngineHandle {
   getMapState: () => MapLiveState;
   teleportToWaypoint: (waypointId: string) => boolean;
   playMapSound: (kind: 'open' | 'close' | 'select') => void;
+  getQuestSnapshot: () => QuestSnapshot;
+  navigateQuest: (questId: QuestId) => boolean;
+  cancelQuestNavigation: () => void;
+  claimQuestReward: (questId: QuestId) => { ok: boolean; rewardGold: number; snapshot: QuestSnapshot };
 }
 
 export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineHandle {
@@ -396,6 +410,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     bossFirstCleared: { ...initialSave.bossFirstCleared },
     bossDefeatCount: { ...initialSave.bossDefeatCount },
     bossRespawnAt: { ...initialSave.bossRespawnAt },
+    trackedQuestId: initialSave.trackedQuestId as QuestId | null,
+    questRewardsClaimed: { ...initialSave.questRewardsClaimed },
     lastSavedAt: initialSave.savedAt,
     settings: { ...initialSave.settings },
   };
@@ -422,6 +438,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     startTime: performance.now(),
     damageTaken: initialSave.damageTaken,
     shards: { ...initialSave.shards },
+    tideSealBroken: initialSave.tideSealBroken,
     sealBroken: initialSave.sealBroken,
     worldRestored: initialSave.storyCompleted,
     endingMode: 'NONE' as 'NONE' | 'SLOWMO' | 'CUTSCENE',
@@ -429,11 +446,91 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     cutsceneStartCam: new THREE.Vector3(),
   };
 
+  if (storyState.tideSealBroken) {
+    world.waterBarrierMesh.visible = false;
+  }
   if (storyState.sealBroken) {
     world.eclipseBarrierMesh.visible = false;
   }
   if (storyState.worldRestored) {
     world.goldenFireflies.visible = true;
+  }
+
+  // Luminous 3D Golden Quest Navigation Beacon (beam + rotating faceted diamond)
+  const questBeaconGroup = new THREE.Group();
+  questBeaconGroup.visible = false;
+  const beaconBeamGeo = new THREE.CylinderGeometry(0.18, 0.52, 46, 12, 1, true);
+  beaconBeamGeo.translate(0, 23, 0);
+  const beaconBeamMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.22,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const beaconBeamMesh = new THREE.Mesh(beaconBeamGeo, beaconBeamMat);
+  const beaconCoreGeo = new THREE.CylinderGeometry(0.05, 0.14, 46, 8, 1, true);
+  beaconCoreGeo.translate(0, 23, 0);
+  const beaconCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xfffbeb,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const beaconCoreMesh = new THREE.Mesh(beaconCoreGeo, beaconCoreMat);
+  const beaconRingGeo = new THREE.RingGeometry(1.5, 2.25, 28);
+  beaconRingGeo.rotateX(-Math.PI / 2);
+  const beaconRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfacc15,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const beaconRingMesh = new THREE.Mesh(beaconRingGeo, beaconRingMat);
+  beaconRingMesh.position.y = 0.25;
+  const beaconDiamond = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.92, 0),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.92,
+    }),
+  );
+  beaconDiamond.scale.set(0.72, 1.35, 0.72);
+  beaconDiamond.position.y = 6.2;
+  questBeaconGroup.add(beaconBeamMesh, beaconCoreMesh, beaconRingMesh, beaconDiamond);
+  scene.add(questBeaconGroup);
+
+  const _questProjVec = new THREE.Vector3();
+  const _camForward = new THREE.Vector3();
+  const _camRight = new THREE.Vector3();
+  const _toQuest = new THREE.Vector3();
+  let lastQuestDistLabel = '';
+
+  const emitQuestStateChanged = () => {
+    window.dispatchEvent(new CustomEvent('aetheris-quest-change'));
+  };
+
+  // Validate tracked quest on load (if already defeated, clear tracking so player claims/picks next)
+  const initialQuestStatuses = computeQuestStatuses(
+    progression.bossFirstCleared,
+    storyState.shards,
+    progression.questRewardsClaimed,
+  );
+  if (
+    progression.trackedQuestId &&
+    initialQuestStatuses[progression.trackedQuestId].objectiveDone
+  ) {
+    progression.trackedQuestId = getNextAvailableQuestId(
+      progression.bossFirstCleared,
+      storyState.shards,
+      progression.questRewardsClaimed,
+    );
   }
 
   // Cinematic Boss Intro Cutscene Director State
@@ -514,7 +611,20 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     katanaDrawDone: false,
   };
 
-  // Monolith Light Beam -> Eclipse Barrier Shatter Cutscene (triggers after 2nd boss defeat)
+  // Monolith Light Beam -> Barrier Shatter Cutscenes (Tide Seal after Chapter I, Eclipse Seal after Chapter II)
+  const TIDE_SEAL_CUTSCENE_BEATS = [
+    {
+      start: 0.35,
+      end: 4.1,
+      line: 'The Ember shard awakens the Monolith — a beam surges toward Crystal Lake!',
+    },
+    {
+      start: 4.1,
+      end: 7.7,
+      line: 'The Tide Seal has shattered! Mizuchi awaits in the Sunken Sanctum.',
+    },
+  ];
+
   const SEAL_CUTSCENE_BEATS = [
     {
       start: 0.35,
@@ -538,6 +648,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   const sealCutscene = {
     active: false,
+    target: 'eclipse' as 'tide' | 'eclipse',
+    pendingTarget: null as 'tide' | 'eclipse' | null,
     pendingDelay: 0,
     timer: 0,
     duration: 8.4,
@@ -628,6 +740,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     beamSpawned: false,
     bannerShown: false,
     pendingSealChain: false,
+    pendingSealTarget: null as 'tide' | 'eclipse' | null,
     bossBasePos: new THREE.Vector3(),
     shards: [] as DeathParticleShard[],
     vfxGroup: null as THREE.Group | null,
@@ -724,12 +837,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     talents: { ...progression.talents },
     hp: Math.max(1, Math.ceil(player.hp)),
     shards: { ...storyState.shards },
+    tideSealBroken: storyState.tideSealBroken,
     sealBroken: storyState.sealBroken,
     storyCompleted: progression.storyCompleted,
     introSeen: progression.introSeen,
     bossFirstCleared: { ...progression.bossFirstCleared },
     bossDefeatCount: { ...progression.bossDefeatCount },
     bossRespawnAt: { ...progression.bossRespawnAt },
+    trackedQuestId: progression.trackedQuestId,
+    questRewardsClaimed: { ...progression.questRewardsClaimed },
     damageTaken: Math.round(storyState.damageTaken),
     worldTimeOfDay: Number(worldTimeOfDay.toFixed(4)),
     playerPos: {
@@ -1380,6 +1496,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     playerYaw: player.yaw,
     playerDead: player.dead,
     playerDashTimer: player.dashTimer,
+    tideSealBroken: storyState.tideSealBroken,
     sealBroken: storyState.sealBroken,
     endingActive: storyState.endingMode !== 'NONE',
     bossIntroActive:
@@ -1509,7 +1626,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     banner.classList.add('visible');
   };
 
-  const startBossDeathCutscene = (bossId: BossId, chainSealShatter: boolean) => {
+  const startBossDeathCutscene = (
+    bossId: BossId,
+    chainSealTarget: 'tide' | 'eclipse' | null,
+  ) => {
     cleanupBossDeathVisuals();
     closeNpcDialogue();
 
@@ -1523,7 +1643,8 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     bossDeath.dissolved = false;
     bossDeath.beamSpawned = false;
     bossDeath.bannerShown = false;
-    bossDeath.pendingSealChain = chainSealShatter;
+    bossDeath.pendingSealChain = chainSealTarget !== null;
+    bossDeath.pendingSealTarget = chainSealTarget;
 
     input.jumpQueued = false;
     input.dashQueued = false;
@@ -1541,6 +1662,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     document.getElementById('cutscene-skip-btn')?.classList.add('visible');
 
     audio.stopVaelorChargeSfx();
+    audio.setMusicTrack('explore');
     audio.playSlowMoFinisher();
     vfx.triggerShake(0.45);
 
@@ -1751,10 +1873,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (!bossDeath.active || !bossDeath.bossId) return;
     const bossId = bossDeath.bossId;
     const shouldChainSeal = bossDeath.pendingSealChain;
+    const chainTarget = bossDeath.pendingSealTarget;
 
     bossDeath.active = false;
     bossDeath.bossId = null;
     bossDeath.pendingSealChain = false;
+    bossDeath.pendingSealTarget = null;
     cleanupBossDeathVisuals();
 
     // Permanently remove boss defeat sky-beam light once the fight ends so it never lingers in arenas
@@ -1800,10 +1924,10 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       return;
     }
 
-    // If 2nd shard just dropped on the first playthrough, launch the Monolith Light Beam -> Barrier Shatter cutscene!
-    if (shouldChainSeal && !progression.storyCompleted) {
+    // If a new seal just broke on the first playthrough, launch the Monolith Light Beam -> Barrier Shatter cutscene!
+    if (shouldChainSeal && chainTarget && !progression.storyCompleted) {
       document.getElementById('victory-banner')?.classList.remove('visible');
-      startSealShatterCutscene();
+      startSealShatterCutscene(chainTarget);
       return;
     }
 
@@ -1943,21 +2067,38 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       }
       updateShardHUD();
 
-      let shouldChainSeal = false;
-      if (
+      let sealChainTarget: 'tide' | 'eclipse' | null = null;
+      if (!progression.storyCompleted && !storyState.tideSealBroken && storyState.shards.ember) {
+        storyState.tideSealBroken = true;
+        sealChainTarget = 'tide';
+      } else if (
         !progression.storyCompleted &&
         !storyState.sealBroken &&
         storyState.shards.ember &&
         storyState.shards.tide
       ) {
         storyState.sealBroken = true;
-        shouldChainSeal = true;
+        sealChainTarget = 'eclipse';
       }
+
+      const completedQuest = getQuestByBossId(bossObj.id);
+      if (isFirstClear) {
+        if (progression.trackedQuestId === completedQuest.id) {
+          progression.trackedQuestId = null;
+        }
+        if (!progression.questRewardsClaimed[completedQuest.id] && !sealChainTarget) {
+          showSealToast(
+            `✦ Quest Complete: ${completedQuest.title} · +${completedQuest.rewardGold} Gold ready to claim`,
+            4200,
+          );
+        }
+      }
+      emitQuestStateChanged();
 
       persistProgress(true);
 
       // Launch bespoke cinematic boss death cutscene (chains into Seal Shatter or first-clear Restoration!)
-      startBossDeathCutscene(bossObj.id, shouldChainSeal);
+      startBossDeathCutscene(bossObj.id, sealChainTarget);
     }
   };
 
@@ -2070,15 +2211,23 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     progression.bossFirstCleared = { kurogane: false, mizuchi: false, vaelor: false };
     progression.bossDefeatCount = { kurogane: 0, mizuchi: 0, vaelor: 0 };
     progression.bossRespawnAt = { kurogane: null, mizuchi: null, vaelor: null };
+    progression.trackedQuestId = 'quest_kurogane';
+    progression.questRewardsClaimed = {
+      quest_kurogane: false,
+      quest_mizuchi: false,
+      quest_vaelor: false,
+    };
     progression.lastSavedAt = 0;
     refreshLiveCombatStats();
     updateGoldHUD();
+    emitQuestStateChanged();
 
     setGameplayUIVisible(true);
 
     storyState.startTime = performance.now();
     storyState.damageTaken = 0;
     storyState.shards = { ember: false, tide: false, eclipse: false };
+    storyState.tideSealBroken = false;
     storyState.sealBroken = false;
     storyState.worldRestored = false;
     storyState.endingMode = 'NONE';
@@ -2088,15 +2237,18 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     cleanupBossDeathVisuals();
     closeNpcDialogue();
     sealCutscene.active = false;
+    sealCutscene.pendingTarget = null;
     sealCutscene.pendingDelay = 0;
     bossDeath.active = false;
     bossDeath.bossId = null;
     bossDeath.pendingSealChain = false;
+    bossDeath.pendingSealTarget = null;
     document.getElementById('victory-banner')?.classList.remove('visible');
     document.getElementById('interact-prompt-btn')?.classList.remove('visible');
     document.getElementById('boss-respawn-banner')?.classList.remove('visible');
 
     world.clearSkyBeams();
+    world.waterBarrierMesh.visible = true;
     world.eclipseBarrierMesh.visible = true;
     world.goldenFireflies.visible = false;
     worldTimeOfDay = 0.18;
@@ -3797,10 +3949,17 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
   }
 
-  function startSealShatterCutscene() {
+  function startSealShatterCutscene(target: 'tide' | 'eclipse' = 'eclipse') {
     cleanupSealCutsceneVisuals();
     closeNpcDialogue();
+    const isTide = target === 'tide';
+    const arenaX = isTide ? WATER_ARENA.x : ECLIPSE_ARENA.x;
+    const arenaZ = isTide ? WATER_ARENA.z : ECLIPSE_ARENA.z;
+    const arenaBaseY = isTide ? WATER_ARENA.waterY : ECLIPSE_ARENA.floorY;
+
     sealCutscene.active = true;
+    sealCutscene.target = target;
+    sealCutscene.pendingTarget = null;
     sealCutscene.pendingDelay = 0;
     sealCutscene.timer = 0;
     sealCutscene.currentBeat = -1;
@@ -3828,13 +3987,17 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (rpgDialogueTextEl) rpgDialogueTextEl.textContent = '';
     if (rpgDialogueFillEl) rpgDialogueFillEl.style.transform = 'scaleX(0)';
 
-    // Ensure Eclipse Barrier dome is visible for the dramatic shatter!
-    world.eclipseBarrierMesh.visible = true;
+    // Ensure the targeted barrier dome is visible for the dramatic shatter!
+    if (isTide) {
+      world.waterBarrierMesh.visible = true;
+    } else {
+      world.eclipseBarrierMesh.visible = true;
+    }
 
-    // Compute exact 3D trajectory from Central Monolith crystal -> Vaelor's Eclipse Barrier dome
+    // Compute exact 3D trajectory from Central Monolith crystal -> target barrier dome
     const monoY = getTerrainHeight(0, 0) + 4.4;
     sealCutscene.beamStart.set(0, monoY, 0);
-    sealCutscene.beamEnd.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 7.5, ECLIPSE_ARENA.z);
+    sealCutscene.beamEnd.set(arenaX, arenaBaseY + 7.5, arenaZ);
     sealCutscene.beamLen = sealCutscene.beamStart.distanceTo(sealCutscene.beamEnd);
     sealCutscene.beamDir.subVectors(sealCutscene.beamEnd, sealCutscene.beamStart).normalize();
     sealCutscene.beamRight
@@ -3864,9 +4027,11 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       return { mesh: new THREE.Mesh(geo, mat), mat };
     };
 
+    const beamMidColor = isTide ? 0x38bdf8 : 0x7dd3fc;
+    const beamOuterColor = isTide ? 0xf59e0b : 0xfde047;
     const core = makeBeamCyl(0.62, 0.78, 0xffffff, 0.96);
-    const mid = makeBeamCyl(1.42, 1.72, 0x7dd3fc, 0.72);
-    const outer = makeBeamCyl(2.45, 2.95, 0xfde047, 0.42);
+    const mid = makeBeamCyl(1.42, 1.72, beamMidColor, 0.72);
+    const outer = makeBeamCyl(2.45, 2.95, beamOuterColor, 0.42);
     beamBodyGroup.add(core.mesh, mid.mesh, outer.mesh);
     beamBodyGroup.visible = false;
     beamBodyGroup.scale.set(1, 1, 0.001);
@@ -3874,7 +4039,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
     // Charging muzzle star orb inside the Monolith crystal
     const muzzleMat = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
+      color: isTide ? 0x7dd3fc : 0xfef08a,
       transparent: true,
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
@@ -3887,7 +4052,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const rings: THREE.Mesh[] = [];
     for (let i = 0; i < 10; i++) {
       const rMat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xfef08a : 0x7dd3fc,
+        color: i % 2 === 0 ? (isTide ? 0xfbbf24 : 0xfef08a) : 0x38bdf8,
         transparent: true,
         opacity: 0.85,
         blending: THREE.AdditiveBlending,
@@ -3909,7 +4074,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     sealCutscene.muzzleOrbMat = muzzleMat;
     sealCutscene.beamRings = rings;
 
-    // Pre-create dual shockwave rings at Eclipse Peak (hidden until impact)
+    // Pre-create dual shockwave rings at the targeted arena (hidden until impact)
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xfef08a,
       transparent: true,
@@ -3920,13 +4085,13 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     });
     const impactRing = new THREE.Mesh(new THREE.RingGeometry(0.82, 1.0, 48), ringMat);
     impactRing.rotation.x = -Math.PI * 0.5;
-    impactRing.position.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 6.5, ECLIPSE_ARENA.z);
+    impactRing.position.set(arenaX, arenaBaseY + 6.5, arenaZ);
     impactRing.visible = false;
     scene.add(impactRing);
     sealCutscene.impactRing = impactRing;
 
     const haloMat = new THREE.MeshBasicMaterial({
-      color: 0xc084fc,
+      color: isTide ? 0x38bdf8 : 0xc084fc,
       transparent: true,
       opacity: 0.88,
       side: THREE.DoubleSide,
@@ -3934,26 +4099,33 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       depthWrite: false,
     });
     const impactHalo = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.0, 48), haloMat);
-    impactHalo.position.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 7.5, ECLIPSE_ARENA.z);
+    impactHalo.position.set(arenaX, arenaBaseY + 7.5, arenaZ);
     impactHalo.lookAt(sealCutscene.beamStart);
     impactHalo.visible = false;
     scene.add(impactHalo);
     sealCutscene.impactHalo = impactHalo;
 
-    // Stage Vaelor majestically facing the incoming beam / plaza
-    vaelor.yaw = vaelor.homeYaw;
-    vaelor.group.rotation.y = vaelor.yaw;
+    // Stage the newly awakened guardian facing the incoming beam / plaza
+    if (isTide) {
+      mizuchi.yaw = mizuchi.homeYaw;
+      mizuchi.group.rotation.y = mizuchi.yaw;
+    } else {
+      vaelor.yaw = vaelor.homeYaw;
+      vaelor.group.rotation.y = vaelor.yaw;
+    }
 
+    audio.setMusicTrack('explore');
     audio.playRestorationSwell();
     camera.fov = 50;
     camera.updateProjectionMatrix();
   }
 
-  function spawnBarrierShatterShards() {
-    const cx = ECLIPSE_ARENA.x;
-    const cy = ECLIPSE_ARENA.floorY + 1.2;
-    const cz = ECLIPSE_ARENA.z;
-    const rad = ECLIPSE_ARENA.radius;
+  function spawnBarrierShatterShards(target: 'tide' | 'eclipse' = 'eclipse') {
+    const isTide = target === 'tide';
+    const cx = isTide ? WATER_ARENA.x : ECLIPSE_ARENA.x;
+    const cy = (isTide ? WATER_ARENA.waterY : ECLIPSE_ARENA.floorY) + 1.2;
+    const cz = isTide ? WATER_ARENA.z : ECLIPSE_ARENA.z;
+    const rad = isTide ? WATER_ARENA.radius : ECLIPSE_ARENA.radius;
 
     for (let i = 0; i < 38; i++) {
       const azimuth = (i / 38) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
@@ -3964,7 +4136,17 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       const nz = Math.sin(azimuth) * rCos;
 
       const shardGeo = new THREE.OctahedronGeometry(0.95 + Math.random() * 0.85, 0);
-      const col = i % 5 === 0 ? 0xfef08a : i % 2 === 0 ? 0xc084fc : 0xe879f9;
+      const col = isTide
+        ? i % 5 === 0
+          ? 0xfef08a
+          : i % 2 === 0
+            ? 0x38bdf8
+            : 0x7dd3fc
+        : i % 5 === 0
+          ? 0xfef08a
+          : i % 2 === 0
+            ? 0xc084fc
+            : 0xe879f9;
       const shardMat = new THREE.MeshBasicMaterial({
         color: col,
         transparent: true,
@@ -3996,12 +4178,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
 
   function finishSealShatterCutscene() {
     if (!sealCutscene.active) return;
+    const isTide = sealCutscene.target === 'tide';
     sealCutscene.active = false;
+    sealCutscene.pendingTarget = null;
     sealCutscene.pendingDelay = 0;
 
     // Guarantee barrier is removed even if player skipped early
     if (!sealCutscene.barrierShattered) {
-      world.eclipseBarrierMesh.visible = false;
+      if (isTide) world.waterBarrierMesh.visible = false;
+      else world.eclipseBarrierMesh.visible = false;
       audio.playSealShatter();
     }
     cleanupSealCutsceneVisuals();
@@ -4014,12 +4199,25 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     camera.fov = CONFIG.BASE_FOV;
     camera.updateProjectionMatrix();
     camState.target.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
+    audio.setMusicTrack('explore');
 
-    showSealToast('✦ The Eclipse Seal has broken — Face Vaelor at Eclipse Peak ✦', 4400);
+    showSealToast(
+      isTide
+        ? '✦ Chapter II Unlocked — Tide Seal broken! Face Mizuchi at Crystal Lake ✦'
+        : '✦ Chapter III Unlocked — Eclipse Seal broken! Face Vaelor at Eclipse Peak ✦',
+      4600,
+    );
   }
 
   function updateSealShatterCutscene(dt: number, elapsed: number) {
     if (!sealCutscene.active) return;
+    const isTide = sealCutscene.target === 'tide';
+    const arenaX = isTide ? WATER_ARENA.x : ECLIPSE_ARENA.x;
+    const arenaZ = isTide ? WATER_ARENA.z : ECLIPSE_ARENA.z;
+    const arenaBaseY = isTide ? WATER_ARENA.waterY : ECLIPSE_ARENA.floorY;
+    const homeYaw = isTide ? mizuchi.homeYaw : vaelor.homeYaw;
+    const beats = isTide ? TIDE_SEAL_CUTSCENE_BEATS : SEAL_CUTSCENE_BEATS;
+
     sealCutscene.timer += dt;
     const t = sealCutscene.timer;
     const dur = sealCutscene.duration;
@@ -4039,14 +4237,14 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
 
     // Drive typewriter RPG dialogue lines
-    let beatIdx = SEAL_CUTSCENE_BEATS.length - 1;
-    for (let i = 0; i < SEAL_CUTSCENE_BEATS.length; i++) {
-      if (t >= SEAL_CUTSCENE_BEATS[i].start && t < SEAL_CUTSCENE_BEATS[i].end) {
+    let beatIdx = beats.length - 1;
+    for (let i = 0; i < beats.length; i++) {
+      if (t >= beats[i].start && t < beats[i].end) {
         beatIdx = i;
         break;
       }
     }
-    const beat = SEAL_CUTSCENE_BEATS[beatIdx];
+    const beat = beats[beatIdx];
     const beatLocalT = Math.max(0, t - beat.start);
     const beatSpan = Math.max(0.1, beat.end - beat.start);
     const beatProgress = clamp(beatLocalT / beatSpan, 0, 1);
@@ -4071,8 +4269,12 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       rpgDialogueFillEl.style.transform = `scaleX(${beatProgress})`;
     }
 
-    // Keep Vaelor & ambient hero looking alive during cutscene
-    animateVaelorAmbient(vaelor, elapsed, t >= 4.1 ? 0.5 : 0.15);
+    // Keep targeted guardian & ambient hero looking alive during cutscene
+    if (isTide) {
+      animateMizuchiAmbient(mizuchi, t >= 4.1 ? elapsed * 1.45 : elapsed);
+    } else {
+      animateVaelorAmbient(vaelor, elapsed, t >= 4.1 ? 0.5 : 0.15);
+    }
     const monoPos = sealCutscene.beamStart;
     const endPos = sealCutscene.beamEnd;
     const beamDir = sealCutscene.beamDir;
@@ -4201,19 +4403,21 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         .addScaledVector(beamRight, lerp(11.5, 17.5, p));
       camera.position.y += lerp(6.8, 12.5, p);
     } else if (t < 6.7) {
-      // Shot 3: Colossal Barrier Shatter explosion & majestic reveal of Vaelor spreading his wings!
+      // Shot 3: Colossal Barrier Shatter explosion & majestic reveal of the unsealed guardian!
       if (!sealCutscene.barrierShattered) {
         sealCutscene.barrierShattered = true;
-        world.eclipseBarrierMesh.visible = false;
+        if (isTide) world.waterBarrierMesh.visible = false;
+        else world.eclipseBarrierMesh.visible = false;
         if (sealCutscene.impactRing) sealCutscene.impactRing.visible = true;
         if (sealCutscene.impactHalo) sealCutscene.impactHalo.visible = true;
-        spawnBarrierShatterShards();
+        spawnBarrierShatterShards(sealCutscene.target);
         audio.playSealShatter();
         audio.playBossSlam();
-        audio.playBossRoar();
+        if (isTide) audio.playGeyserBlast();
+        else audio.playBossRoar();
         vfx.triggerShake(0.6);
         vfx.spawnBurst(endPos, 0xfef08a, 34, 7.2);
-        vfx.spawnBurst(endPos, 0xc084fc, 38, 8.0);
+        vfx.spawnBurst(endPos, isTide ? 0x38bdf8 : 0xc084fc, 38, 8.0);
         vfx.spawnBurst(endPos, 0x7dd3fc, 24, 6.4);
       }
 
@@ -4221,29 +4425,31 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       camera.fov = lerp(55, 48, p);
       camera.updateProjectionMatrix();
 
-      const orbitAng = vaelor.homeYaw + lerp(0.55, -0.78, p);
+      const orbitAng = homeYaw + lerp(0.55, -0.78, p);
       const rad = lerp(38.0, 22.5, p);
       camera.position.set(
-        ECLIPSE_ARENA.x + Math.sin(orbitAng) * rad,
-        ECLIPSE_ARENA.floorY + lerp(16.5, 8.8, p),
-        ECLIPSE_ARENA.z + Math.cos(orbitAng) * rad,
+        arenaX + Math.sin(orbitAng) * rad,
+        arenaBaseY + lerp(16.5, 8.8, p),
+        arenaZ + Math.cos(orbitAng) * rad,
       );
-      _cutLook.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + lerp(7.2, 4.4, p), ECLIPSE_ARENA.z);
+      _cutLook.set(arenaX, arenaBaseY + lerp(7.2, isTide ? 3.8 : 4.4, p), arenaZ);
 
-      // Dramatic wing-flare & twin sword pose as Vaelor awakens unsealed
-      vaelor.leftArm.rotation.set(lerp(-0.45, 0.12, p), 0, lerp(0.55, 0.15, p));
-      vaelor.rightArm.rotation.set(lerp(-0.45, 0.12, p), 0, lerp(-0.55, -0.15, p));
+      // Dramatic wing-flare pose for Vaelor
+      if (!isTide) {
+        vaelor.leftArm.rotation.set(lerp(-0.45, 0.12, p), 0, lerp(0.55, 0.15, p));
+        vaelor.rightArm.rotation.set(lerp(-0.45, 0.12, p), 0, lerp(-0.55, -0.15, p));
+      }
     } else {
       // Shot 4: Smooth glide back to the player's live third-person camera
       const p = smooth((t - 6.7) / (dur - 6.7));
       camera.fov = lerp(48, CONFIG.BASE_FOV, p);
       camera.updateProjectionMatrix();
 
-      const endOrbit = vaelor.homeYaw - 0.78;
+      const endOrbit = homeYaw - 0.78;
       _cutCamA.set(
-        ECLIPSE_ARENA.x + Math.sin(endOrbit) * 22.5,
-        ECLIPSE_ARENA.floorY + 8.8,
-        ECLIPSE_ARENA.z + Math.cos(endOrbit) * 22.5,
+        arenaX + Math.sin(endOrbit) * 22.5,
+        arenaBaseY + 8.8,
+        arenaZ + Math.cos(endOrbit) * 22.5,
       );
 
       _lookTarget.set(player.pos.x, player.pos.y + CONFIG.CAMERA_LOOK_Y, player.pos.z);
@@ -4257,7 +4463,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       );
 
       camera.position.lerpVectors(_cutCamA, _cutCamB, p);
-      _cutLook.set(ECLIPSE_ARENA.x, ECLIPSE_ARENA.floorY + 4.4, ECLIPSE_ARENA.z).lerp(_lookTarget, p);
+      _cutLook.set(arenaX, arenaBaseY + (isTide ? 3.8 : 4.4), arenaZ).lerp(_lookTarget, p);
     }
 
     if (vfx.cameraShake > 0.005) {
@@ -4718,6 +4924,18 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
         const push = minDist - dist;
         player.pos.x += (dx / dist) * push;
         player.pos.z += (dz / dist) * push;
+      }
+    }
+
+    if (!storyState.tideSealBroken) {
+      const wdx = player.pos.x - WATER_ARENA.x;
+      const wdz = player.pos.z - WATER_ARENA.z;
+      const wDist = Math.hypot(wdx, wdz);
+      const wBarrierRad = WATER_ARENA.radius + 1.0;
+      if (wDist < wBarrierRad && wDist > 0.001) {
+        player.pos.x = WATER_ARENA.x + (wdx / wDist) * wBarrierRad;
+        player.pos.z = WATER_ARENA.z + (wdz / wDist) * wBarrierRad;
+        showSealToast('Tide Seal Active — Complete Chapter I (Defeat Kurogane) first', 2200);
       }
     }
 
@@ -5544,10 +5762,24 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     world.waterRuneRing.rotation.y = -elapsed * (mizuchi.engaged ? 0.65 : 0.14);
     world.eclipseRuneRing.rotation.y = elapsed * (vaelor.engaged ? 0.7 : 0.15);
 
+    if (world.waterBarrierMesh.visible) {
+      const tideTargeted = sealCutscene.active && sealCutscene.target === 'tide';
+      world.waterBarrierMesh.rotation.y = elapsed * (tideTargeted ? 1.45 : 0.22);
+      const wMat = world.waterBarrierMesh.material as THREE.MeshBasicMaterial;
+      if (tideTargeted && sealCutscene.timer > 3.45) {
+        wMat.color.setHex(Math.sin(elapsed * 45) > 0 ? 0xfef08a : 0x38bdf8);
+        wMat.opacity = 0.56 + Math.sin(elapsed * 42) * 0.18;
+      } else {
+        wMat.color.setHex(0x38bdf8);
+        wMat.opacity = 0.34 + Math.sin(elapsed * 2.4) * 0.08;
+      }
+    }
+
     if (world.eclipseBarrierMesh.visible) {
-      world.eclipseBarrierMesh.rotation.y = elapsed * (sealCutscene.active ? 1.4 : 0.25);
+      const eclipseTargeted = sealCutscene.active && sealCutscene.target === 'eclipse';
+      world.eclipseBarrierMesh.rotation.y = elapsed * (eclipseTargeted ? 1.4 : 0.25);
       const bMat = world.eclipseBarrierMesh.material as THREE.MeshBasicMaterial;
-      if (sealCutscene.active && sealCutscene.timer > 3.45) {
+      if (eclipseTargeted && sealCutscene.timer > 3.45) {
         bMat.color.setHex(Math.sin(elapsed * 45) > 0 ? 0xfef08a : 0xe879f9);
         bMat.opacity = 0.42 + Math.sin(elapsed * 42) * 0.16;
       } else {
@@ -5810,7 +6042,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     if (sealCutscene.pendingDelay > 0) {
       sealCutscene.pendingDelay -= rawDt;
       if (sealCutscene.pendingDelay <= 0) {
-        startSealShatterCutscene();
+        startSealShatterCutscene(sealCutscene.pendingTarget ?? 'eclipse');
         updateSealShatterCutscene(rawDt, elapsed);
         vfx.update(rawDt, onProjectileHit);
         updateAtmosphereAndWorld(rawDt, elapsed);
@@ -5992,6 +6224,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     }
     updateLockReticle();
     updateVaelorShieldHud();
+    updateQuestNavigation(elapsed);
     updateAtmosphereAndWorld(worldStepDt, elapsed);
     renderer.render(scene, camera);
     scheduleNext();
@@ -6014,6 +6247,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       mouseDragging = false;
       resetJoystick();
       shieldHudEl?.classList.remove('visible', 'critical');
+      document.getElementById('quest-nav-marker')?.classList.remove('visible');
     } else {
       clock.getDelta();
       syncViewportSize(true);
@@ -6157,8 +6391,239 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     resetFullGameRun();
   };
 
+  function getTrackedQuestSafe() {
+    const q = getQuestById(progression.trackedQuestId);
+    if (!q) return null;
+    const statuses = computeQuestStatuses(
+      progression.bossFirstCleared,
+      storyState.shards,
+      progression.questRewardsClaimed,
+    );
+    const st = statuses[q.id];
+    if (!st || st.objectiveDone || st.status === 'locked') return null;
+    return q;
+  }
+
+  function updateQuestNavigation(elapsed: number) {
+    const markerEl = document.getElementById('quest-nav-marker');
+    const distEl = document.getElementById('quest-nav-dist');
+    const arrowEl = document.getElementById('quest-nav-arrow');
+    const hudDistEl = document.getElementById('quest-tracker-dist');
+
+    const tracked = getTrackedQuestSafe();
+    if (!tracked) {
+      questBeaconGroup.visible = false;
+      markerEl?.classList.remove('visible');
+      return;
+    }
+
+    const baseGroundY =
+      tracked.bossId === 'kurogane'
+        ? SHRINE_ARENA.plateauY
+        : tracked.bossId === 'mizuchi'
+          ? WATER_ARENA.waterY
+          : ECLIPSE_ARENA.floorY;
+
+    const dx = tracked.targetX - player.pos.x;
+    const dz = tracked.targetZ - player.pos.z;
+    const distMeters = Math.round(Math.hypot(dx, dz));
+    const distText = `${distMeters}m`;
+    if (distText !== lastQuestDistLabel) {
+      lastQuestDistLabel = distText;
+      if (hudDistEl) hudDistEl.textContent = distText;
+    }
+
+    const activeBoss = getActiveBoss();
+    const hideMarker =
+      menuPaused ||
+      player.dead ||
+      openingIntro.active ||
+      bossIntro.active ||
+      bossDeath.active ||
+      sealCutscene.active ||
+      vaelorUltCinematicActive ||
+      samuraiUltActive ||
+      activeBoss?.id === tracked.bossId ||
+      distMeters < 14;
+
+    // 3D Golden Sky Beacon at the boss arena (visible whenever exploring outside the duel)
+    questBeaconGroup.visible = !hideMarker && activeBoss?.id !== tracked.bossId;
+    if (questBeaconGroup.visible) {
+      questBeaconGroup.position.set(tracked.targetX, baseGroundY, tracked.targetZ);
+      beaconDiamond.position.y = 6.2 + Math.sin(elapsed * 2.6) * 0.65;
+      beaconDiamond.rotation.y = elapsed * 1.45;
+      const ringPulse = 1 + Math.sin(elapsed * 2.4) * 0.14;
+      beaconRingMesh.scale.set(ringPulse, ringPulse, 1);
+      beaconBeamMat.opacity = 0.17 + Math.sin(elapsed * 2.0) * 0.05;
+    }
+
+    if (!markerEl || hideMarker) {
+      markerEl?.classList.remove('visible');
+      return;
+    }
+
+    const w = lastViewportW || window.innerWidth;
+    const h = lastViewportH || window.innerHeight;
+    const padX = 36;
+    const padTop = 74;
+    const padBottom = 64;
+
+    _questProjVec.set(tracked.targetX, tracked.targetY + 3.2, tracked.targetZ);
+    camera.getWorldDirection(_camForward);
+    _camRight.set(0, 1, 0).cross(_camForward).normalize().negate();
+    _toQuest.subVectors(_questProjVec, camera.position);
+    const inFront = _toQuest.dot(_camForward) > 0.15;
+
+    _questProjVec.project(camera);
+    let sx = (_questProjVec.x * 0.5 + 0.5) * w;
+    let sy = (-_questProjVec.y * 0.5 + 0.5) * h;
+
+    const isOffscreen =
+      !inFront ||
+      sx < padX ||
+      sx > w - padX ||
+      sy < padTop ||
+      sy > h - padBottom;
+
+    if (isOffscreen) {
+      // Compute clean viewport-edge clamp direction from camera space
+      const rx = _toQuest.dot(_camRight);
+      const ry = _toQuest.y;
+      const angle = !inFront && Math.abs(rx) < 0.2 && Math.abs(ry) < 0.2 ? Math.PI * 0.5 : Math.atan2(-ry, rx);
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const halfW = Math.max(80, cx - padX);
+      const halfH = Math.max(60, cy - Math.max(padTop, padBottom));
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const tx = Math.abs(cosA) > 0.001 ? halfW / Math.abs(cosA) : 9999;
+      const ty = Math.abs(sinA) > 0.001 ? halfH / Math.abs(sinA) : 9999;
+      const t = Math.min(tx, ty);
+      sx = clamp(cx + cosA * t, padX, w - padX);
+      sy = clamp(cy + sinA * t, padTop, h - padBottom);
+      markerEl.classList.add('offscreen');
+      if (arrowEl) {
+        const deg = (angle * 180) / Math.PI + 90;
+        arrowEl.style.transform = `translate(-50%, -50%) rotate(${deg.toFixed(1)}deg)`;
+      }
+    } else {
+      markerEl.classList.remove('offscreen');
+    }
+
+    markerEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+    if (distEl) distEl.textContent = distText;
+    markerEl.classList.add('visible');
+  }
+
+  const getQuestSnapshot = (): QuestSnapshot => {
+    const statuses = computeQuestStatuses(
+      progression.bossFirstCleared,
+      storyState.shards,
+      progression.questRewardsClaimed,
+    );
+    const entries = {} as Record<QuestId, QuestLiveEntry>;
+    let completedCount = 0;
+    let claimableCount = 0;
+
+    for (const q of MAIN_QUESTS) {
+      const st = statuses[q.id];
+      const rewardClaimed = Boolean(progression.questRewardsClaimed[q.id]);
+      if (st.objectiveDone) completedCount += 1;
+      if (st.status === 'claimable') claimableCount += 1;
+      entries[q.id] = {
+        id: q.id,
+        status: st.status,
+        objectiveDone: st.objectiveDone,
+        rewardClaimed,
+        isTracked: progression.trackedQuestId === q.id && st.status === 'active',
+        distanceMeters: Math.round(Math.hypot(q.targetX - player.pos.x, q.targetZ - player.pos.z)),
+      };
+    }
+
+    return {
+      trackedQuestId: getTrackedQuestSafe()?.id ?? null,
+      playerX: player.pos.x,
+      playerZ: player.pos.z,
+      completedCount,
+      claimableCount,
+      gold: progression.gold,
+      entries,
+    };
+  };
+
+  const navigateQuest = (questId: QuestId): boolean => {
+    const q = getQuestById(questId);
+    if (!q) return false;
+    const statuses = computeQuestStatuses(
+      progression.bossFirstCleared,
+      storyState.shards,
+      progression.questRewardsClaimed,
+    );
+    if (statuses[q.id].status !== 'active') return false;
+    progression.trackedQuestId = q.id;
+    lastQuestDistLabel = '';
+    unlockAudio();
+    audio.playMapSelect();
+    persistProgress(true);
+    emitQuestStateChanged();
+    showSealToast(`✦ Navigating: ${q.shortTitle} · ${q.locationName}`, 2600);
+    return true;
+  };
+
+  const cancelQuestNavigation = () => {
+    if (!progression.trackedQuestId) return;
+    progression.trackedQuestId = null;
+    questBeaconGroup.visible = false;
+    document.getElementById('quest-nav-marker')?.classList.remove('visible');
+    unlockAudio();
+    audio.playMapOpen(false);
+    persistProgress(true);
+    emitQuestStateChanged();
+    showSealToast('Quest navigation cancelled', 2000);
+  };
+
+  const claimQuestReward = (
+    questId: QuestId,
+  ): { ok: boolean; rewardGold: number; snapshot: QuestSnapshot } => {
+    const q = getQuestById(questId);
+    if (!q) return { ok: false, rewardGold: 0, snapshot: getQuestSnapshot() };
+    const statuses = computeQuestStatuses(
+      progression.bossFirstCleared,
+      storyState.shards,
+      progression.questRewardsClaimed,
+    );
+    if (statuses[q.id].status !== 'claimable') {
+      return { ok: false, rewardGold: 0, snapshot: getQuestSnapshot() };
+    }
+
+    progression.questRewardsClaimed[q.id] = true;
+    unlockAudio();
+    audio.playHealChime();
+    awardGold(q.rewardGold);
+
+    // Automatically track the next unlocked main story quest
+    const nextQuestId = getNextAvailableQuestId(
+      progression.bossFirstCleared,
+      storyState.shards,
+      progression.questRewardsClaimed,
+    );
+    progression.trackedQuestId = nextQuestId;
+    lastQuestDistLabel = '';
+    persistProgress(true);
+    emitQuestStateChanged();
+
+    const nextQ = getQuestById(nextQuestId);
+    if (nextQ) {
+      showSealToast(`✦ Claimed +${q.rewardGold} Gold · Next: ${nextQ.shortTitle}`, 3200);
+    } else {
+      showSealToast(`✦ Claimed +${q.rewardGold} Gold · All Main Quests Complete!`, 3400);
+    }
+    return { ok: true, rewardGold: q.rewardGold, snapshot: getQuestSnapshot() };
+  };
+
   const getMapState = (): MapLiveState => {
     const activeBoss = getActiveBoss();
+    const tracked = getTrackedQuestSafe();
     return {
       playerX: player.pos.x,
       playerZ: player.pos.z,
@@ -6169,6 +6634,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       activeBossId: activeBoss ? activeBoss.id : null,
       sealBroken: storyState.sealBroken,
       shards: { ...storyState.shards },
+      trackedQuest: tracked
+        ? {
+            id: tracked.id,
+            bossId: tracked.bossId,
+            title: tracked.title,
+            x: tracked.targetX,
+            z: tracked.targetZ,
+          }
+        : null,
       bossStates: {
         kurogane: {
           dead: kurogane.dead,
@@ -6180,7 +6654,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
           dead: mizuchi.dead,
           engaged: mizuchi.engaged,
           respawnAt: progression.bossRespawnAt.mizuchi,
-          sealed: false,
+          sealed: !storyState.tideSealBroken,
         },
         vaelor: {
           dead: vaelor.dead,
@@ -6285,6 +6759,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     cleanups.forEach((fn) => fn());
     audio.dispose();
     vfx.dispose();
+    questBeaconGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        m.geometry.dispose();
+        if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+        else m.material.dispose();
+      }
+    });
+    scene.remove(questBeaconGroup);
     disposeLightPool();
     toonGradientMap.dispose();
     renderer.dispose();
@@ -6304,5 +6787,9 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     getMapState,
     teleportToWaypoint,
     playMapSound,
+    getQuestSnapshot,
+    navigateQuest,
+    cancelQuestNavigation,
+    claimQuestReward,
   };
 }

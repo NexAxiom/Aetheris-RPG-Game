@@ -68,6 +68,13 @@ export interface MapLiveState {
   activeBossId: MapBossId | null;
   sealBroken: boolean;
   shards: { ember: boolean; tide: boolean; eclipse: boolean };
+  trackedQuest: {
+    id: string;
+    bossId: MapBossId;
+    title: string;
+    x: number;
+    z: number;
+  } | null;
   bossStates: Record<
     MapBossId,
     {

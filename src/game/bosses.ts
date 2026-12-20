@@ -182,6 +182,7 @@ export interface BossContext {
   playerYaw: number;
   playerDead: boolean;
   playerDashTimer: number;
+  tideSealBroken: boolean;
   sealBroken: boolean;
   endingActive: boolean;
   bossIntroActive: boolean;
@@ -1881,7 +1882,7 @@ export function updateMizuchi(mizuchi: MizuchiBoss, dt: number, elapsed: number,
   if (ctx.bossIntroActive) return;
 
   const pDist = Math.hypot(ctx.playerPos.x - WATER_ARENA.x, ctx.playerPos.z - WATER_ARENA.z);
-  const inArena = pDist < WATER_ARENA.engageDist && !ctx.playerDead;
+  const inArena = ctx.tideSealBroken && pDist < WATER_ARENA.engageDist && !ctx.playerDead;
   const leftArena = pDist > WATER_ARENA.leashDist || ctx.playerDead;
 
   if (!mizuchi.engaged && inArena) {

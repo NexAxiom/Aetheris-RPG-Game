@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CharacterMenu } from './components/CharacterMenu';
+import { QuestMenu } from './components/QuestMenu';
 import { SettingsMenu } from './components/SettingsMenu';
 import { CircularMinimap, FullScreenWorldMap } from './components/WorldMapSystem';
 import {
@@ -10,6 +11,7 @@ import {
   createAetherisEngine,
 } from './game/engine';
 import { GameSettings, TalentKey } from './game/progression';
+import { QuestId, QuestSnapshot, getQuestById } from './game/quests';
 
 const DEFAULT_SNAPSHOT: CharacterStatusSnapshot = {
   gold: 0,
@@ -55,14 +57,51 @@ const DEFAULT_SETTINGS_SNAPSHOT: SettingsSnapshot = {
   },
 };
 
+const DEFAULT_QUEST_SNAPSHOT: QuestSnapshot = {
+  trackedQuestId: 'quest_kurogane',
+  playerX: 0,
+  playerZ: 6.5,
+  completedCount: 0,
+  claimableCount: 0,
+  gold: 0,
+  entries: {
+    quest_kurogane: {
+      id: 'quest_kurogane',
+      status: 'active',
+      objectiveDone: false,
+      rewardClaimed: false,
+      isTracked: true,
+      distanceMeters: 88,
+    },
+    quest_mizuchi: {
+      id: 'quest_mizuchi',
+      status: 'locked',
+      objectiveDone: false,
+      rewardClaimed: false,
+      isTracked: false,
+      distanceMeters: 102,
+    },
+    quest_vaelor: {
+      id: 'quest_vaelor',
+      status: 'locked',
+      objectiveDone: false,
+      rewardClaimed: false,
+      isTracked: false,
+      distanceMeters: 100,
+    },
+  },
+};
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<AetherisEngineHandle | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [questOpen, setQuestOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [teleportFlash, setTeleportFlash] = useState(false);
   const [snapshot, setSnapshot] = useState<CharacterStatusSnapshot>(DEFAULT_SNAPSHOT);
+  const [questSnapshot, setQuestSnapshot] = useState<QuestSnapshot>(DEFAULT_QUEST_SNAPSHOT);
   const [settingsSnapshot, setSettingsSnapshot] = useState<SettingsSnapshot>(DEFAULT_SETTINGS_SNAPSHOT);
 
   useEffect(() => {
@@ -70,7 +109,13 @@ export default function App() {
     if (!canvas) return;
     const handle = createAetherisEngine(canvas);
     engineRef.current = handle;
+    setQuestSnapshot(handle.getQuestSnapshot());
+    const onQuestChange = () => {
+      if (engineRef.current) setQuestSnapshot(engineRef.current.getQuestSnapshot());
+    };
+    window.addEventListener('aetheris-quest-change', onQuestChange);
     return () => {
+      window.removeEventListener('aetheris-quest-change', onQuestChange);
       engineRef.current = null;
       handle.dispose();
     };
@@ -92,6 +137,7 @@ export default function App() {
       setSnapshot(engine.getCharacterSnapshot());
       engine.setMenuPaused(true);
     }
+    setQuestOpen(false);
     setSettingsOpen(false);
     setMapOpen(false);
     setMenuOpen(true);
@@ -102,6 +148,51 @@ export default function App() {
     engineRef.current?.setMenuPaused(false);
   }, []);
 
+  const openQuestMenu = useCallback(() => {
+    if (!canOpenOverlay()) return;
+    const engine = engineRef.current;
+    if (engine) {
+      setQuestSnapshot(engine.getQuestSnapshot());
+      engine.setMenuPaused(true);
+      engine.playMapSound('open');
+    }
+    setMenuOpen(false);
+    setSettingsOpen(false);
+    setMapOpen(false);
+    setQuestOpen(true);
+  }, []);
+
+  const closeQuestMenu = useCallback(() => {
+    setQuestOpen(false);
+    const engine = engineRef.current;
+    if (engine) {
+      engine.playMapSound('close');
+      engine.setMenuPaused(false);
+    }
+  }, []);
+
+  const handleNavigateQuest = useCallback((questId: QuestId) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.navigateQuest(questId);
+    setQuestSnapshot(engine.getQuestSnapshot());
+  }, []);
+
+  const handleCancelQuestNavigation = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.cancelQuestNavigation();
+    setQuestSnapshot(engine.getQuestSnapshot());
+  }, []);
+
+  const handleClaimQuestReward = useCallback((questId: QuestId) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const res = engine.claimQuestReward(questId);
+    setQuestSnapshot(res.snapshot);
+    setSnapshot(engine.getCharacterSnapshot());
+  }, []);
+
   const openSettingsMenu = useCallback(() => {
     if (!canOpenOverlay()) return;
     const engine = engineRef.current;
@@ -110,6 +201,7 @@ export default function App() {
       engine.setMenuPaused(true);
     }
     setMenuOpen(false);
+    setQuestOpen(false);
     setMapOpen(false);
     setSettingsOpen(true);
   }, []);
@@ -127,6 +219,7 @@ export default function App() {
       engine.playMapSound('open');
     }
     setMenuOpen(false);
+    setQuestOpen(false);
     setSettingsOpen(false);
     setMapOpen(true);
   }, []);
@@ -211,6 +304,10 @@ export default function App() {
         e.preventDefault();
         if (menuOpen) closeCharacterMenu();
         else openCharacterMenu();
+      } else if (e.code === 'KeyQ') {
+        e.preventDefault();
+        if (questOpen) closeQuestMenu();
+        else openQuestMenu();
       } else if (e.code === 'KeyM') {
         e.preventDefault();
         if (mapOpen) closeWorldMap();
@@ -219,7 +316,20 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuOpen, mapOpen, openCharacterMenu, closeCharacterMenu, openWorldMap, closeWorldMap]);
+  }, [
+    menuOpen,
+    questOpen,
+    mapOpen,
+    openCharacterMenu,
+    closeCharacterMenu,
+    openQuestMenu,
+    closeQuestMenu,
+    openWorldMap,
+    closeWorldMap,
+  ]);
+
+  const trackedQuest = getQuestById(questSnapshot.trackedQuestId);
+  const trackedDist = trackedQuest ? questSnapshot.entries[trackedQuest.id]?.distanceMeters ?? 0 : 0;
 
   return (
     <>
@@ -290,6 +400,61 @@ export default function App() {
           <div id="gold-gain-feed" aria-live="polite" />
         </div>
 
+        {/* Active Quest Navigation Tracker (Top-Left, compact Genshin style) */}
+        {trackedQuest && (
+          <div id="quest-tracker-hud">
+            <button
+              type="button"
+              className="quest-tracker-main"
+              onClick={openQuestMenu}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              aria-label={`Open quest: ${trackedQuest.title}`}
+            >
+              <span className="quest-tracker-diamond" aria-hidden="true">
+                <svg viewBox="0 0 18 18" width="13" height="13" fill="none">
+                  <path d="M9 1.6L15.4 9L9 16.4L2.6 9Z" fill="#fde047" stroke="#78350f" strokeWidth="1.2" />
+                </svg>
+              </span>
+              <span className="quest-tracker-copy">
+                <span className="quest-tracker-title">{trackedQuest.shortTitle}</span>
+                <span className="quest-tracker-sub">
+                  <span>{trackedQuest.locationName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span id="quest-tracker-dist" className="tabular-nums">
+                    {trackedDist}m
+                  </span>
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="quest-tracker-cancel"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleCancelQuestNavigation();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              aria-label="Cancel quest navigation"
+              title="Cancel Navigation"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {/* Screen-Space Projected Golden Waypoint Diamond for Active Quest */}
+        <div id="quest-nav-marker" aria-hidden="true">
+          <div id="quest-nav-arrow" />
+          <div className="quest-nav-diamond">
+            <span className="quest-nav-diamond-core" />
+          </div>
+          <span id="quest-nav-dist" className="tabular-nums">
+            0m
+          </span>
+        </div>
+
         {/* Top-Center: Compact Professional RPG Boss Health Bar */}
         <div id="boss-hud" className="theme-crimson" aria-live="polite">
           <div id="boss-header">
@@ -341,8 +506,36 @@ export default function App() {
           </div>
         </div>
 
-        {/* Top-Right: Character Menu, Settings & Utility Buttons */}
+        {/* Top-Right: Quests, Character Menu, Settings & Utility Buttons */}
         <div id="top-right">
+          <button
+            id="quest-menu-btn"
+            type="button"
+            className={`char-hud-btn quest-hud-btn ${questSnapshot.claimableCount > 0 ? 'has-claim' : ''}`}
+            onClick={openQuestMenu}
+            aria-label="Open Quests"
+            title="Quests (Q)"
+          >
+            <svg
+              className="char-hud-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3L19.5 12L12 21L4.5 12Z" />
+              <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+            </svg>
+            <span className="char-hud-label">Quests</span>
+            {questSnapshot.claimableCount > 0 && (
+              <span className="quest-hud-claim-badge" aria-label="Reward ready">
+                !
+              </span>
+            )}
+          </button>
           <button
             id="character-menu-btn"
             type="button"
@@ -599,6 +792,16 @@ export default function App() {
         onRefreshSnapshot={handleRefreshSettings}
         onClose={closeSettingsMenu}
       />
+      {/* Genshin-Style Main Story Quest Menu */}
+      <QuestMenu
+        open={questOpen}
+        snapshot={questSnapshot}
+        onNavigate={handleNavigateQuest}
+        onCancelNavigation={handleCancelQuestNavigation}
+        onClaimReward={handleClaimQuestReward}
+        onClose={closeQuestMenu}
+      />
+
       {/* Full-Screen Interactive Genshin-Style World Map & Crystal Teleportation */}
       <FullScreenWorldMap
         open={mapOpen}

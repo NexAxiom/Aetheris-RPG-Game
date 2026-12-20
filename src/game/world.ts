@@ -79,6 +79,7 @@ export interface WorldHandles {
   shrineRuneRing: THREE.Group;
   waterRuneRing: THREE.Group;
   eclipseRuneRing: THREE.Group;
+  waterBarrierMesh: THREE.Mesh;
   eclipseBarrierMesh: THREE.Mesh;
   skyBeams: THREE.Group[];
   sakuraPetals: THREE.Points;
@@ -975,6 +976,7 @@ export function buildWorld(
     shrineRuneRing,
     waterRuneRing,
     eclipseRuneRing,
+    waterBarrierMesh,
     eclipseBarrierMesh,
     sanctumWaterMat,
     sakuraPetals,
@@ -1478,6 +1480,7 @@ export function buildWorld(
     shrineRuneRing,
     waterRuneRing,
     eclipseRuneRing,
+    waterBarrierMesh,
     eclipseBarrierMesh,
     skyBeams,
     sakuraPetals,

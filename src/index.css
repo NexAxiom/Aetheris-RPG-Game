@@ -2058,7 +2058,7 @@ body.samurai-ult-active #cutscene-bar-bottom {
   flex-shrink: 0;
 }
 
-@media (max-width: 540px) {
+@media (max-width: 540px), (max-width: 960px) and (max-height: 540px) {
   .char-hud-btn {
     width: 40px;
     padding: 0;
@@ -4650,6 +4650,9 @@ body.samurai-ult-active #btn-dash,
 body.samurai-ult-active #btn-lock,
 body.samurai-ult-active #minimap-widget,
 body.samurai-ult-active #character-menu-btn,
+body.samurai-ult-active #quest-menu-btn,
+body.samurai-ult-active #quest-tracker-hud,
+body.samurai-ult-active #quest-nav-marker,
 body.samurai-ult-active #settings-menu-btn,
 body.samurai-ult-active #interact-prompt-btn,
 body.samurai-ult-active #boss-hud {
@@ -4872,6 +4875,873 @@ body.samurai-ult-active #btn-attack {
     display: none;
   }
 }
+
+/* =========================================================================
+   GENSHIN IMPACT-INSPIRED QUEST SYSTEM (HUD, TRACKER, MARKER & MENU)
+   ========================================================================= */
+.quest-hud-btn {
+  position: relative;
+}
+
+.quest-hud-btn.has-claim {
+  border-color: rgba(253, 224, 71, 0.72);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.34),
+    0 0 12px rgba(250, 204, 21, 0.32);
+}
+
+.quest-hud-claim-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fef08a 0%, #eab308 100%);
+  border: 1.5px solid #0b1120;
+  color: #1e1b10;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 14px;
+  text-align: center;
+  box-shadow: 0 2px 8px rgba(234, 179, 8, 0.65);
+  pointer-events: none;
+}
+
+/* Compact Top-Left Active Quest Tracker */
+#quest-tracker-hud {
+  position: absolute;
+  top: max(100px, calc(env(safe-area-inset-top) + 88px));
+  left: max(138px, calc(env(safe-area-inset-left) + 124px));
+  display: inline-flex;
+  align-items: center;
+  max-width: min(252px, 44vw);
+  border-radius: 6px;
+  background: linear-gradient(
+    135deg,
+    rgba(11, 17, 30, 0.84) 0%,
+    rgba(17, 25, 42, 0.72) 72%,
+    rgba(11, 17, 30, 0.5) 100%
+  );
+  border: 1px solid rgba(246, 213, 122, 0.28);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 251, 235, 0.12);
+  pointer-events: auto;
+  overflow: hidden;
+  transition: border-color 0.2s ease, opacity 0.22s ease;
+}
+
+#quest-tracker-hud:hover {
+  border-color: rgba(253, 224, 71, 0.56);
+}
+
+.quest-tracker-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 9px;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+}
+
+.quest-tracker-diamond {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 6px rgba(253, 224, 71, 0.45));
+}
+
+.quest-tracker-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.quest-tracker-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fffbeb;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quest-tracker-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(203, 213, 225, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#quest-tracker-dist {
+  color: #fde047;
+  font-weight: 700;
+}
+
+.quest-tracker-cancel {
+  flex-shrink: 0;
+  width: 28px;
+  align-self: stretch;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.09);
+  background: transparent;
+  color: rgba(203, 213, 225, 0.68);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.quest-tracker-cancel:hover {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.18);
+}
+
+/* Screen-Space Projected Golden Waypoint Diamond */
+#quest-nav-marker {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  will-change: transform, opacity;
+  transition: opacity 0.2s ease;
+}
+
+#quest-nav-marker.visible {
+  opacity: 1;
+  visibility: visible;
+}
+
+.quest-nav-diamond {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  transform: rotate(45deg);
+  border-radius: 3px;
+  background: rgba(12, 16, 28, 0.84);
+  border: 2px solid #fde047;
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.62),
+    0 0 12px rgba(250, 204, 21, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quest-nav-diamond-core {
+  width: 7px;
+  height: 7px;
+  background: #fffbeb;
+  border-radius: 1px;
+}
+
+#quest-nav-arrow {
+  position: absolute;
+  top: 11px;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+#quest-nav-arrow::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 7px solid #fde047;
+  filter: drop-shadow(0 0 4px rgba(0, 0, 0, 0.85));
+}
+
+#quest-nav-marker.offscreen #quest-nav-arrow {
+  opacity: 1;
+}
+
+#quest-nav-dist {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #fffbeb;
+  text-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.96),
+    0 0 8px rgba(0, 0, 0, 0.72);
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+/* World Map Golden Quest Target Ring */
+.wmap-boss-pin.quest-target {
+  z-index: 9;
+}
+
+.wmap-quest-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 2px solid rgba(253, 224, 71, 0.92);
+  border-radius: 4px;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.65);
+  animation: wmapQuestPulse 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes wmapQuestPulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) rotate(45deg) scale(0.92);
+    opacity: 0.9;
+  }
+  50% {
+    transform: translate(-50%, -50%) rotate(45deg) scale(1.16);
+    opacity: 0.4;
+  }
+}
+
+/* Full-Screen Progressive Chapter Quest Journal */
+#quest-menu-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 62;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  background: rgba(6, 9, 16, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: auto;
+  animation: charMenuFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.quest-menu-shell {
+  width: min(840px, 94vw);
+  height: min(540px, 84dvh);
+  display: flex;
+  flex-direction: column;
+  background: rgba(12, 16, 26, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 10px;
+  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+  color: #f1f5f9;
+}
+
+.quest-menu-header {
+  flex-shrink: 0;
+  height: 56px;
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 14, 22, 0.9);
+}
+
+.quest-menu-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.quest-header-crest {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.quest-menu-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+
+.quest-menu-sep {
+  color: rgba(255, 255, 255, 0.24);
+  font-size: 12px;
+}
+
+.quest-menu-progress {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(203, 213, 225, 0.72);
+  white-space: nowrap;
+}
+
+.quest-menu-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.quest-menu-gold {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fef3c7;
+}
+
+.quest-gold-svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.quest-close-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(226, 232, 240, 0.8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.quest-close-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+
+.quest-menu-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 276px minmax(0, 1fr);
+}
+
+.quest-list-col {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 16px;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(8, 11, 18, 0.55);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.quest-list-section-label,
+.quest-section-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(231, 201, 124, 0.86);
+  margin-bottom: 12px;
+}
+
+.quest-list-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quest-list-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.quest-list-item:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: #f8fafc;
+}
+
+.quest-list-item.selected {
+  background: rgba(231, 201, 124, 0.09);
+  border-color: rgba(231, 201, 124, 0.34);
+  color: #fffbeb;
+}
+
+.quest-chapter-badge {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+}
+
+.quest-chapter-roman {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.quest-list-item.status-active .quest-chapter-badge {
+  border-color: rgba(231, 201, 124, 0.42);
+  color: #f3d98b;
+}
+
+.quest-list-item.status-claimable .quest-chapter-badge {
+  background: rgba(234, 179, 8, 0.16);
+  border-color: rgba(253, 224, 71, 0.72);
+  color: #fef08a;
+}
+
+.quest-list-item.status-completed .quest-chapter-badge {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #6ee7b7;
+}
+
+.quest-item-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 3px;
+}
+
+.quest-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quest-list-item.selected .quest-item-title {
+  color: #fffbeb;
+}
+
+.quest-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(148, 163, 184, 0.8);
+  white-space: nowrap;
+}
+
+.quest-item-status-text.status-claimable {
+  color: #fde047;
+  font-weight: 600;
+}
+
+.quest-item-status-text.status-completed {
+  color: #6ee7b7;
+}
+
+.quest-item-status-text.status-active {
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.quest-list-hint {
+  margin: auto 4px 2px;
+  padding-top: 18px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(148, 163, 184, 0.62);
+}
+
+/* Right Detail Column */
+.quest-detail-col {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.quest-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 28px 32px 22px;
+}
+
+.quest-detail-kicker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(231, 201, 124, 0.9);
+  margin-bottom: 8px;
+}
+
+.quest-detail-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.22;
+  color: #f8fafc;
+  margin-bottom: 7px;
+  text-wrap: balance;
+}
+
+.quest-detail-location {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: rgba(148, 163, 184, 0.92);
+}
+
+.quest-detail-divider {
+  height: 1px;
+  margin: 20px 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.quest-detail-desc {
+  font-size: 13.5px;
+  line-height: 1.68;
+  color: rgba(226, 232, 240, 0.82);
+  margin-bottom: 24px;
+  max-width: 58ch;
+}
+
+.quest-objective-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 22px;
+}
+
+.quest-objective-row.done {
+  border-color: rgba(52, 211, 153, 0.3);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.quest-objective-mark {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6ee7b7;
+}
+
+.quest-obj-diamond {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  border: 1.6px solid #e7c97c;
+  background: rgba(231, 201, 124, 0.2);
+}
+
+.quest-objective-body {
+  flex: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.quest-objective-text {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.48;
+  color: #f1f5f9;
+}
+
+.quest-objective-state {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e7c97c;
+}
+
+.quest-objective-row.done .quest-objective-state {
+  color: #6ee7b7;
+}
+
+.quest-reward-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+  border-radius: 7px;
+  background: rgba(231, 201, 124, 0.06);
+  border: 1px solid rgba(231, 201, 124, 0.24);
+}
+
+.quest-reward-row.claimed {
+  opacity: 0.68;
+  background: rgba(255, 255, 255, 0.025);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.quest-reward-coin {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.quest-reward-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.quest-reward-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fef3c7;
+}
+
+.quest-reward-status {
+  font-size: 11px;
+  font-weight: 500;
+  color: rgba(231, 201, 124, 0.85);
+}
+
+.quest-reward-row.claimed .quest-reward-status {
+  color: #6ee7b7;
+}
+
+.quest-detail-footer {
+  flex-shrink: 0;
+  padding: 15px 32px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 14, 22, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.quest-action-btn {
+  min-width: 180px;
+  min-height: 42px;
+  padding: 0 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.quest-action-btn:active {
+  transform: scale(0.98);
+}
+
+.quest-action-btn.primary {
+  border: 1px solid rgba(246, 224, 152, 0.72);
+  background: linear-gradient(180deg, #ebd599 0%, #cfb067 100%);
+  color: #141923;
+}
+
+.quest-action-btn.primary.claim {
+  background: linear-gradient(180deg, #fde68a 0%, #eab308 100%);
+  border-color: rgba(254, 240, 138, 0.9);
+}
+
+.quest-action-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+.quest-action-btn.cancel {
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  background: rgba(127, 29, 29, 0.24);
+  color: #fecaca;
+}
+
+.quest-action-btn.cancel:hover {
+  background: rgba(153, 27, 27, 0.38);
+  border-color: rgba(252, 165, 165, 0.65);
+}
+
+.quest-footer-done {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #6ee7b7;
+  padding: 9px 0;
+}
+
+/* Mobile & Rotated Phone Landscape Support */
+@media (max-width: 640px) {
+  #quest-tracker-hud {
+    top: max(88px, calc(env(safe-area-inset-top) + 74px));
+    left: max(104px, calc(env(safe-area-inset-left) + 94px));
+    max-width: min(210px, 52vw);
+  }
+}
+
+@media (max-height: 540px), (max-width: 820px) {
+  #quest-menu-overlay {
+    padding: 0;
+  }
+
+  .quest-menu-shell {
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+
+  .quest-menu-header {
+    height: 46px;
+    padding: 0 max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
+  }
+
+  .quest-menu-title {
+    font-size: 14px;
+  }
+
+  .quest-menu-progress {
+    font-size: 11px;
+  }
+
+  .quest-menu-body {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+
+  .quest-list-col {
+    padding: 12px 10px 12px max(12px, env(safe-area-inset-left));
+  }
+
+  .quest-list-item {
+    padding: 9px 10px;
+    gap: 10px;
+  }
+
+  .quest-item-title {
+    font-size: 12px;
+  }
+
+  .quest-list-hint {
+    padding-top: 12px;
+    font-size: 11px;
+  }
+
+  .quest-detail-scroll {
+    padding: 14px max(18px, env(safe-area-inset-right)) 14px 18px;
+  }
+
+  .quest-detail-title {
+    font-size: 19px;
+  }
+
+  .quest-detail-divider {
+    margin: 12px 0;
+  }
+
+  .quest-detail-desc {
+    font-size: 12.5px;
+    line-height: 1.54;
+    margin-bottom: 16px;
+  }
+
+  .quest-objective-row {
+    padding: 10px 12px;
+    margin-bottom: 16px;
+  }
+
+  .quest-objective-text {
+    font-size: 12px;
+  }
+
+  .quest-detail-footer {
+    padding: 10px max(18px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) 18px;
+  }
+
+  .quest-action-btn {
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 520px) and (min-height: 541px) {
+  .quest-menu-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .quest-list-col {
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    max-height: 210px;
+  }
+}
+
 
 
 

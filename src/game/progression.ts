@@ -1,4 +1,5 @@
 import { BossId } from './bosses';
+import { QuestId } from './quests';
 
 export type TalentKey = 'normal' | 'skill' | 'health';
 
@@ -42,12 +43,15 @@ export interface AetherisSaveData {
     tide: boolean;
     eclipse: boolean;
   };
+  tideSealBroken: boolean;
   sealBroken: boolean;
   storyCompleted: boolean;
   introSeen: boolean;
   bossFirstCleared: Record<BossId, boolean>;
   bossDefeatCount: Record<BossId, number>;
   bossRespawnAt: Record<BossId, number | null>;
+  trackedQuestId: QuestId | null;
+  questRewardsClaimed: Record<QuestId, boolean>;
   damageTaken: number;
   worldTimeOfDay: number; // 0..1 natural cycle
   playerPos: { x: number; y: number; z: number } | null;
@@ -149,6 +153,7 @@ export function createDefaultSaveData(): AetherisSaveData {
       tide: false,
       eclipse: false,
     },
+    tideSealBroken: false,
     sealBroken: false,
     storyCompleted: false,
     introSeen: false,
@@ -166,6 +171,12 @@ export function createDefaultSaveData(): AetherisSaveData {
       kurogane: null,
       mizuchi: null,
       vaelor: null,
+    },
+    trackedQuestId: 'quest_kurogane',
+    questRewardsClaimed: {
+      quest_kurogane: false,
+      quest_mizuchi: false,
+      quest_vaelor: false,
     },
     damageTaken: 0,
     worldTimeOfDay: 0.18, // Starts in crisp vibrant daylight
@@ -244,6 +255,11 @@ export function loadSaveData(): { data: AetherisSaveData; hasExistingSave: boole
       talents,
       hp: clampFloat(parsed.hp, 1, stats.maxHp, stats.maxHp),
       shards,
+      tideSealBroken:
+        Boolean(parsed.tideSealBroken) ||
+        shards.ember ||
+        Boolean(parsed.bossFirstCleared?.kurogane) ||
+        storyCompleted,
       sealBroken: Boolean(parsed.sealBroken) || (shards.ember && shards.tide) || storyCompleted,
       storyCompleted,
       introSeen: Boolean(parsed.introSeen) || storyCompleted,
@@ -261,6 +277,19 @@ export function loadSaveData(): { data: AetherisSaveData; hasExistingSave: boole
         kurogane: sanitizeTimestamp(parsed.bossRespawnAt?.kurogane),
         mizuchi: sanitizeTimestamp(parsed.bossRespawnAt?.mizuchi),
         vaelor: sanitizeTimestamp(parsed.bossRespawnAt?.vaelor),
+      },
+      trackedQuestId:
+        parsed.trackedQuestId === null
+          ? null
+          : parsed.trackedQuestId === 'quest_kurogane' ||
+              parsed.trackedQuestId === 'quest_mizuchi' ||
+              parsed.trackedQuestId === 'quest_vaelor'
+            ? parsed.trackedQuestId
+            : 'quest_kurogane',
+      questRewardsClaimed: {
+        quest_kurogane: Boolean(parsed.questRewardsClaimed?.quest_kurogane),
+        quest_mizuchi: Boolean(parsed.questRewardsClaimed?.quest_mizuchi),
+        quest_vaelor: Boolean(parsed.questRewardsClaimed?.quest_vaelor),
       },
       damageTaken: clampInt(parsed.damageTaken, 0, 9_999_999),
       worldTimeOfDay: clampFloat(parsed.worldTimeOfDay, 0, 0.9999, 0.18),
