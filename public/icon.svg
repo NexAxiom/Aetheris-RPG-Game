@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Aetheris">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="48%" r="60%">
+      <stop offset="0%" stop-color="#14233d" />
+      <stop offset="100%" stop-color="#0b101d" />
+    </radialGradient>
+    <linearGradient id="crystalTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="55%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="crystalBot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+    <linearGradient id="blade" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#94a3b8" />
+      <stop offset="55%" stop-color="#f8fafc" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)" />
+  <circle cx="64" cy="64" r="44" fill="none" stroke="#facc15" stroke-opacity="0.28" stroke-width="1.5" />
+  <ellipse cx="64" cy="64" rx="42" ry="18" transform="rotate(-26 64 64)" fill="none" stroke="#fde047" stroke-opacity="0.72" stroke-width="1.8" />
+  <ellipse cx="64" cy="64" rx="38" ry="15" transform="rotate(28 64 64)" fill="none" stroke="#f59e0b" stroke-opacity="0.58" stroke-width="1.5" />
+  <polygon points="64,18 90,64 64,64" fill="url(#crystalTop)" />
+  <polygon points="64,18 38,64 64,64" fill="#fde68a" />
+  <polygon points="64,110 90,64 64,64" fill="url(#crystalBot)" />
+  <polygon points="64,110 38,64 64,64" fill="#38bdf8" />
+  <polygon points="64,34 77,64 64,94 51,64" fill="#e0f2fe" fill-opacity="0.45" />
+  <g transform="rotate(-45 64 64)">
+    <rect x="60.5" y="16" width="7" height="66" rx="2" fill="url(#blade)" stroke="#0f172a" stroke-width="1.4" />
+    <path d="M60.5 22 L64 11 L67.5 22 Z" fill="#f8fafc" stroke="#0f172a" stroke-width="1.2" />
+    <rect x="52" y="80" width="24" height="5" rx="2" fill="#cbd5e1" stroke="#0f172a" stroke-width="1.3" />
+    <rect x="61" y="85" width="6" height="22" rx="2" fill="#1e293b" stroke="#cbd5e1" stroke-width="1.1" />
+  </g>
+</svg>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BossId } from '../game/bosses';
 import { SettingsSnapshot } from '../game/engine';
 import { GameSettings, formatCountdown } from '../game/progression';
+import { PWAInstallButton } from './PWAInstall';
 
 interface SettingsMenuProps {
   open: boolean;
@@ -266,6 +267,7 @@ export function SettingsMenu({
 
             <div className="char-section-heading">World Actions</div>
             <div className="settings-utility-actions">
+              <PWAInstallButton variant="settings" />
               <button
                 type="button"
                 className="settings-secondary-btn"
