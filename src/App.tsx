@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CharacterMenu } from './components/CharacterMenu';
+import { LoadingScreen } from './components/LoadingScreen';
 import { OfflineIndicator } from './components/PWAInstall';
 import { QuestMenu } from './components/QuestMenu';
 import { SettingsMenu } from './components/SettingsMenu';
@@ -101,24 +102,128 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [teleportFlash, setTeleportFlash] = useState(false);
+  const [loadingVisible, setLoadingVisible] = useState(true);
+  const [loadingProgress, setLoadingProgress] = useState(6);
+  const [loadingStep, setLoadingStep] = useState('Preparing Aetheris…');
+  const [bootError, setBootError] = useState<Error | null>(null);
   const [snapshot, setSnapshot] = useState<CharacterStatusSnapshot>(DEFAULT_SNAPSHOT);
   const [questSnapshot, setQuestSnapshot] = useState<QuestSnapshot>(DEFAULT_QUEST_SNAPSHOT);
   const [settingsSnapshot, setSettingsSnapshot] = useState<SettingsSnapshot>(DEFAULT_SETTINGS_SNAPSHOT);
 
+  // Safely attempt native landscape rotation when opened as a standalone app or on first touch.
+  // Keeping manifest orientation: 'any' prevents Xiaomi/HyperOS cold-start black screens.
+  useEffect(() => {
+    const tryLockLandscape = () => {
+      try {
+        const orientation = screen.orientation as ScreenOrientation & {
+          lock?: (mode: string) => Promise<void>;
+        };
+        if (orientation?.lock) {
+          void orientation.lock('landscape').catch(() => {});
+        }
+      } catch {
+        // Ignore on browsers that disallow orientation lock outside fullscreen.
+      }
+    };
+
+    const isStandalone =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches;
+
+    if (isStandalone) {
+      tryLockLandscape();
+    }
+
+    if (!isCoarsePointer && !isStandalone) return;
+
+    const onFirstGesture = () => {
+      tryLockLandscape();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+    window.addEventListener('touchend', onFirstGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchend', onFirstGesture);
+    };
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const handle = createAetherisEngine(canvas);
-    engineRef.current = handle;
-    setQuestSnapshot(handle.getQuestSnapshot());
+    let active = true;
+    let disposed = false;
+    let engineHandle: AetherisEngineHandle | null = null;
+    let hideTimer: number | null = null;
+
     const onQuestChange = () => {
       if (engineRef.current) setQuestSnapshot(engineRef.current.getQuestSnapshot());
     };
     window.addEventListener('aetheris-quest-change', onQuestChange);
+
+    const startEngine = async () => {
+      setLoadingVisible(true);
+      setLoadingProgress(8);
+      setLoadingStep('Preparing Aetheris…');
+
+      // Preload key art briefly so the loading screen paints crisply before WebGL init.
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        const timeout = window.setTimeout(resolve, 450);
+        img.onload = () => {
+          window.clearTimeout(timeout);
+          resolve();
+        };
+        img.onerror = () => {
+          window.clearTimeout(timeout);
+          resolve();
+        };
+        img.src = '/loading-art.jpg';
+      });
+      if (!active) return;
+
+      try {
+        const handle = await createAetherisEngine(canvas, {
+          isCancelled: () => !active,
+          onProgress: (percent, stepLabel) => {
+            if (!active) return;
+            setLoadingProgress(percent);
+            setLoadingStep(stepLabel);
+          },
+        });
+
+        if (!active || !handle) {
+          handle?.dispose();
+          return;
+        }
+
+        engineHandle = handle;
+        engineRef.current = handle;
+        setQuestSnapshot(handle.getQuestSnapshot());
+        setLoadingProgress(100);
+        setLoadingStep('Entering Aetheris…');
+
+        hideTimer = window.setTimeout(() => {
+          if (active) setLoadingVisible(false);
+        }, 280);
+      } catch (err) {
+        if (active) {
+          setBootError(err instanceof Error ? err : new Error('Failed to start Aetheris.'));
+        }
+      }
+    };
+
+    void startEngine();
+
     return () => {
+      active = false;
+      if (hideTimer !== null) window.clearTimeout(hideTimer);
       window.removeEventListener('aetheris-quest-change', onQuestChange);
-      engineRef.current = null;
-      handle.dispose();
+      if (engineHandle && !disposed) {
+        disposed = true;
+        engineRef.current = null;
+        engineHandle.dispose();
+      }
     };
   }, []);
 
@@ -329,12 +434,15 @@ export default function App() {
     closeWorldMap,
   ]);
 
+  if (bootError) throw bootError;
+
   const trackedQuest = getQuestById(questSnapshot.trackedQuestId);
   const trackedDist = trackedQuest ? questSnapshot.entries[trackedQuest.id]?.distanceMeters ?? 0 : 0;
 
   return (
     <>
       <canvas id="game-canvas" ref={canvasRef} />
+      <LoadingScreen visible={loadingVisible} progress={loadingProgress} stepLabel={loadingStep} />
       <OfflineIndicator />
 
       {/* Minimal Anime RPG HUD */}

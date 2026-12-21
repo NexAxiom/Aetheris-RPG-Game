@@ -157,12 +157,35 @@ export interface AetherisEngineHandle {
   claimQuestReward: (questId: QuestId) => { ok: boolean; rewardGold: number; snapshot: QuestSnapshot };
 }
 
-export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineHandle {
+export interface EngineLoadOptions {
+  onProgress?: (percent: number, stepLabel: string) => void;
+  isCancelled?: () => boolean;
+}
+
+const yieldLoadingFrame = () =>
+  new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+  });
+
+export async function createAetherisEngine(
+  canvas: HTMLCanvasElement,
+  options?: EngineLoadOptions,
+): Promise<AetherisEngineHandle | null> {
+  const report = (percent: number, stepLabel: string) => {
+    options?.onProgress?.(percent, stepLabel);
+  };
+  const cancelled = () => Boolean(options?.isCancelled?.());
+
+  report(16, 'Initializing graphics engine…');
+  await yieldLoadingFrame();
+  if (cancelled()) return null;
+
   const isSoftwareGl = detectSoftwareWebGL();
   const rng = createRNG(20261212);
   const audio = new AudioEngine();
   const clock = new THREE.Clock();
   let menuPaused = false;
+  let disposed = false;
 
   // =========================================================================
   // 1. RENDERER, ROOM ENVIRONMENT, LIGHTING & SKY DOME
@@ -339,6 +362,15 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   // =========================================================================
   // 2. BUILD WORLD, VFX, UPGRADED PLAYER & 3 BOSSES
   // =========================================================================
+  report(30, 'Shaping the Shattered Valley…');
+  await yieldLoadingFrame();
+  if (cancelled()) {
+    audio.dispose();
+    toonGradientMap.dispose();
+    renderer.dispose();
+    return null;
+  }
+
   const world = buildWorld(
     scene,
     toonGradientMap,
@@ -348,6 +380,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   const vfx = new VFXManager(scene, camera, document.getElementById('damage-layer'));
   vfxRef = vfx;
   vfx.setViewportSize(initSize.w, initSize.h);
+
+  report(54, 'Preparing hero & equipment…');
+  await yieldLoadingFrame();
+  if (cancelled()) {
+    vfx.dispose();
+    audio.dispose();
+    toonGradientMap.dispose();
+    renderer.dispose();
+    return null;
+  }
 
   const playerStartPos = new THREE.Vector3(0, getWalkableHeight(0, 6.5), 6.5);
   const playerRig = buildAnimeCharacter(scene, toonGradientMap, playerStartPos);
@@ -425,6 +467,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     const sz = clamp(initialSave.playerPos.z, -140, 140);
     player.pos.set(sx, getWalkableHeight(sx, sz), sz);
     player.rig.group.position.copy(player.pos);
+  }
+
+  report(68, 'Summoning the Three Guardians…');
+  await yieldLoadingFrame();
+  if (cancelled()) {
+    vfx.dispose();
+    audio.dispose();
+    toonGradientMap.dispose();
+    renderer.dispose();
+    return null;
   }
 
   const kurogane = buildKurogane(scene, toonGradientMap);
@@ -1080,6 +1132,16 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
       audio.setMusicTrack('explore');
     }
   };
+
+  report(82, 'Deploying Shrine Samurai…');
+  await yieldLoadingFrame();
+  if (cancelled()) {
+    vfx.dispose();
+    audio.dispose();
+    toonGradientMap.dispose();
+    renderer.dispose();
+    return null;
+  }
 
   // Open-World Enemy Faction: The Samurai Group (4 unique samurai patrolling Ronin Camp)
   const samuraiGroup = createSamuraiGroup(scene, {
@@ -5867,6 +5929,22 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
     startOpeningIntro();
   }
 
+  report(92, 'Compiling shaders & shadows…');
+  await yieldLoadingFrame();
+  if (cancelled()) {
+    disposed = true;
+    viewportSyncTimers.forEach((id) => window.clearTimeout(id));
+    viewportSyncTimers.length = 0;
+    canvasResizeObserver?.disconnect();
+    cleanups.forEach((fn) => fn());
+    samuraiGroup.abortUlt();
+    vfx.dispose();
+    audio.dispose();
+    toonGradientMap.dispose();
+    renderer.dispose();
+    return null;
+  }
+
   if (!isSoftwareGl) {
     prewarmBossAttackShaders(renderer, scene, camera);
   }
@@ -5874,7 +5952,6 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   // =========================================================================
   // 6. MAIN LOOP WITH SOFTWARE-WEBGL PACING SUPPORT
   // =========================================================================
-  let disposed = false;
   let frameId = 0;
 
   function afterDraw(cb: () => void) {
@@ -6232,6 +6309,7 @@ export function createAetherisEngine(canvas: HTMLCanvasElement): AetherisEngineH
   }
 
   tick();
+  report(100, 'Entering Aetheris…');
 
   const setMenuPaused = (paused: boolean) => {
     menuPaused = paused;
