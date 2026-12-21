@@ -112,11 +112,7 @@ export function useOnlineStatus() {
   return online;
 }
 
-interface PWAInstallButtonProps {
-  variant?: 'settings' | 'hud';
-}
-
-export function PWAInstallButton({ variant = 'settings' }: PWAInstallButtonProps) {
+export function PWAInstallButton() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
@@ -135,9 +131,6 @@ export function PWAInstallButton({ variant = 'settings' }: PWAInstallButtonProps
 
   if (isInstalled) return null;
 
-  // Keep gameplay HUD uncluttered unless the browser provides a native one-tap install prompt.
-  if (variant === 'hud' && !isInstallable) return null;
-
   const handleClick = async () => {
     if (isInstallable) {
       const outcome = await install();
@@ -151,29 +144,14 @@ export function PWAInstallButton({ variant = 'settings' }: PWAInstallButtonProps
 
   return (
     <>
-      {variant === 'hud' ? (
-        <button
-          id="pwa-install-hud-btn"
-          type="button"
-          className="icon-circle-btn"
-          onClick={handleClick}
-          onPointerDown={(e) => e.stopPropagation()}
-          onTouchStart={(e) => e.stopPropagation()}
-          aria-label="Install Aetheris App"
-          title="Install App"
-        >
-          <Download size={17} strokeWidth={2.1} aria-hidden="true" />
-        </button>
-      ) : (
-        <button
-          type="button"
-          className="settings-secondary-btn inline-flex items-center justify-center gap-2 border-[#f6d57a]/45 text-[#fef08a] hover:bg-[#f6d57a]/15"
-          onClick={handleClick}
-        >
-          <Download size={15} strokeWidth={2.1} aria-hidden="true" />
-          <span>{isInstallable ? 'Install App' : 'How to Install App'}</span>
-        </button>
-      )}
+      <button
+        type="button"
+        className="settings-secondary-btn inline-flex items-center justify-center gap-2 border-[#f6d57a]/45 text-[#fef08a] hover:bg-[#f6d57a]/15"
+        onClick={handleClick}
+      >
+        <Download size={15} strokeWidth={2.1} aria-hidden="true" />
+        <span>{isInstallable ? 'Install App' : 'How to Install App'}</span>
+      </button>
 
       {showGuide && (
         <div
@@ -222,9 +200,9 @@ export function PWAInstallButton({ variant = 'settings' }: PWAInstallButtonProps
                     <span>iPhone / iPad (Safari)</span>
                   </div>
                   <ol className="list-decimal space-y-1 pl-4 text-slate-200">
+                    <li>Open the published game link directly in <strong>Safari</strong>.</li>
                     <li>Tap the <strong>Share</strong> icon in Safari.</li>
                     <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-                    <li>Tap <strong>Add</strong> to launch Aetheris fullscreen.</li>
                   </ol>
                 </div>
               ) : (
@@ -234,19 +212,19 @@ export function PWAInstallButton({ variant = 'settings' }: PWAInstallButtonProps
                     <span>Android (Chrome)</span>
                   </div>
                   <ol className="list-decimal space-y-1 pl-4 text-slate-200">
+                    <li>Open the published game link directly in <strong>Chrome</strong>.</li>
                     <li>
                       Tap the browser menu{' '}
                       <MoreVertical size={12} className="inline align-middle text-slate-300" aria-hidden="true" />{' '}
                       in the top-right corner.
                     </li>
-                    <li>Choose <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
-                    <li>Confirm to add Aetheris right beside your apps.</li>
+                    <li>Choose <strong>Install app</strong> (wait until you see the Aetheris icon).</li>
                   </ol>
                 </div>
               )}
 
               <p className="text-[11px] text-slate-400">
-                No APK file needed — installs directly from your browser with automatic updates and offline support.
+                If you previously added a blank &ldquo;Web App&rdquo; shortcut, remove it from your home screen, refresh the page, and install again.
               </p>
             </div>
 

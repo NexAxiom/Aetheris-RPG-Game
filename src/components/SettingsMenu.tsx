@@ -267,7 +267,7 @@ export function SettingsMenu({
 
             <div className="char-section-heading">World Actions</div>
             <div className="settings-utility-actions">
-              <PWAInstallButton variant="settings" />
+              <PWAInstallButton />
               <button
                 type="button"
                 className="settings-secondary-btn"
