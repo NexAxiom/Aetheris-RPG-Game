@@ -69,6 +69,7 @@ export interface WorldHandles {
   colliders: Collider[];
   trees: WorldTree[];
   clouds: THREE.Group[];
+  cloudMat: THREE.MeshBasicMaterial;
   monolithGroup: THREE.Group;
   monolithRings: THREE.Group[];
   monolithButtresses: THREE.Mesh[];
@@ -431,8 +432,8 @@ export function buildWorld(
   // =========================================================================
   // 3. CLOUDS
   // =========================================================================
+  const cloudMat = new THREE.MeshBasicMaterial({ color: 0xf4f8fc, transparent: true, opacity: 0.52 });
   {
-    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xf4f8fc, transparent: true, opacity: 0.85 });
     const puffGeo = new THREE.SphereGeometry(1, 10, 8);
     for (let i = 0; i < 26; i++) {
       const group = new THREE.Group();
@@ -1470,6 +1471,7 @@ export function buildWorld(
     colliders,
     trees,
     clouds,
+    cloudMat,
     monolithGroup,
     monolithRings,
     monolithButtresses,

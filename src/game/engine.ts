@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AudioEngine } from './audio';
 import { prewarmBossAttackShaders } from './bossAttackVfx';
+import { CombatFXSystem, createCombatFX } from './combatFX';
 import {
   BaseBoss,
   BossContext,
@@ -62,6 +63,7 @@ import {
   loadSaveData,
   writeSaveData,
 } from './progression';
+import { createAtmosphericSky } from './skyShader';
 import { VFXManager } from './vfx';
 import { VillageNPC } from './village';
 import { buildWorld } from './world';
@@ -239,6 +241,7 @@ export async function createAetherisEngine(
   );
 
   let vfxRef: VFXManager | null = null;
+  let combatFXRef: CombatFXSystem | null = null;
 
   const syncViewportSize = (force = false) => {
     const { w, h } = getViewportSize();
@@ -252,6 +255,7 @@ export async function createAetherisEngine(
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     vfxRef?.setViewportSize(w, h);
+    combatFXRef?.setSize(w, h, dpr);
   };
 
   const toonGradientMap = createToonGradientMap();
@@ -294,70 +298,8 @@ export async function createAetherisEngine(
   initLightPool(scene);
   const sunShadowTexel = (d * 2) / sunLight.shadow.mapSize.width;
 
-  const skyGeo = new THREE.SphereGeometry(540, 32, 20);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      uZenith: { value: ATMOSPHERE.day.zenith.clone() },
-      uHorizon: { value: ATMOSPHERE.day.horizon.clone() },
-      uSunColor: { value: ATMOSPHERE.day.sunColor.clone() },
-      uSunDir: { value: ATMOSPHERE.day.sunDir.clone() },
-      uNightFactor: { value: 0.0 },
-      uTime: { value: 0.0 },
-    },
-    vertexShader: `
-      varying vec3 vWorldPos;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uZenith;
-      uniform vec3 uHorizon;
-      uniform vec3 uSunColor;
-      uniform vec3 uSunDir;
-      uniform float uNightFactor;
-      uniform float uTime;
-      varying vec3 vWorldPos;
-
-      float hash31(vec3 p) {
-        p = fract(p * vec3(443.897, 441.423, 437.195));
-        p += dot(p, p.yzx + 19.19);
-        return fract((p.x + p.y) * p.z);
-      }
-
-      void main() {
-        vec3 dir = normalize(vWorldPos);
-        float h = clamp(dir.y, 0.0, 1.0);
-        vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
-
-        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        float halo = pow(sunDot, mix(14.0, 26.0, uNightFactor)) * mix(0.34, 0.24, uNightFactor);
-        float disc = smoothstep(0.9968, 0.9985, sunDot);
-        col += uSunColor * (halo + disc * mix(1.1, 0.95, uNightFactor));
-
-        // Crisp twinkling anime starfield smoothly revealed during dusk & night
-        if (uNightFactor > 0.02 && dir.y > 0.05) {
-          vec3 grid = floor(dir * 165.0);
-          float rnd = hash31(grid);
-          if (rnd > 0.992) {
-            vec3 cellCenter = normalize(grid + 0.5);
-            float dist = length(dir - cellCenter) * 165.0;
-            float star = smoothstep(0.32, 0.04, dist);
-            float twinkle = 0.65 + 0.35 * sin(uTime * (2.2 + fract(rnd * 37.0) * 3.0) + rnd * 90.0);
-            float elevFade = smoothstep(0.05, 0.26, dir.y);
-            col += vec3(0.88, 0.94, 1.0) * star * twinkle * elevFade * uNightFactor * 0.95;
-          }
-        }
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-  scene.add(new THREE.Mesh(skyGeo, skyMat));
+  const skySystem = createAtmosphericSky(scene);
+  const skyMat = skySystem.material;
 
   // =========================================================================
   // 2. BUILD WORLD, VFX, UPGRADED PLAYER & 3 BOSSES
@@ -394,6 +336,9 @@ export async function createAetherisEngine(
   const playerStartPos = new THREE.Vector3(0, getWalkableHeight(0, 6.5), 6.5);
   const playerRig = buildAnimeCharacter(scene, toonGradientMap, playerStartPos);
   const playerAnimator = createPlayerAnimator();
+  const combatFX = createCombatFX(renderer, scene, isSoftwareGl, playerRig.bodyGroup);
+  combatFXRef = combatFX;
+  combatFX.setSize(lastViewportW, lastViewportH, lastDpr);
 
   const player = {
     rig: playerRig,
@@ -1049,10 +994,12 @@ export async function createAetherisEngine(
     player.dashCooldown = Math.max(0, player.dashCooldown - 0.35);
 
     audio.playPerfectDodge();
-    vfx.triggerShake(0.14);
+    audio.setSlowMoFilter(1.0);
+    vfx.triggerShake(0.18);
     vfx.spawnBurst(player.pos, 0x38bdf8, 16, 2.3);
     vfx.spawnBurst(player.pos, 0xfde047, 10, 1.9);
     vfx.spawnSlashArc(player.pos, player.yaw, 2.4, 0x7dd3fc, 0, 0, 0.28, 1, 0.85);
+    combatFX.triggerPerfectDodge(player.pos, player.yaw, player.rig.bodyGroup);
     perfectDodgeVignetteEl?.classList.add('active');
     perfectDodgeFlashEl?.classList.add('visible');
   };
@@ -1113,6 +1060,8 @@ export async function createAetherisEngine(
       player.lockedSamuraiId = null;
       perfectDodgeVignetteEl?.classList.remove('active');
       perfectDodgeFlashEl?.classList.remove('visible');
+      audio.setSlowMoFilter(0);
+      combatFX.reset();
       samuraiGroup.abortUlt();
       document.body.classList.remove('samurai-ult-active');
       document.getElementById('samurai-ult-prompt')?.classList.remove('visible', 'surge');
@@ -1136,6 +1085,7 @@ export async function createAetherisEngine(
   report(82, 'Deploying Shrine Samurai…');
   await yieldLoadingFrame();
   if (cancelled()) {
+    combatFX.dispose();
     vfx.dispose();
     audio.dispose();
     toonGradientMap.dispose();
@@ -1188,6 +1138,7 @@ export async function createAetherisEngine(
         strikeIndex === 2 ? 1 : -1,
         1.18,
       );
+      combatFX.triggerCounterFlash(player.pos, player.yaw, player.rig.bodyGroup, perfectAllThree);
     },
   });
   const _samuraiPlayerSignals = {
@@ -2078,6 +2029,7 @@ export async function createAetherisEngine(
     if (effectiveCrit) {
       vfx.hitStopTimer = 0.045;
       vfx.triggerShake(0.24);
+      combatFX.triggerImpactPulse(0.62, bossObj.pos, 0xfde047, false);
     }
     updateBossHPUI(bossObj);
 
@@ -2224,6 +2176,8 @@ export async function createAetherisEngine(
     player.lockedOn = false;
     perfectDodgeVignetteEl?.classList.remove('active');
     perfectDodgeFlashEl?.classList.remove('visible');
+    audio.setSlowMoFilter(0);
+    combatFX.reset();
     samuraiGroup.abortUlt();
     document.body.classList.remove('samurai-ult-active');
     document.getElementById('samurai-ult-prompt')?.classList.remove('visible', 'surge');
@@ -3055,8 +3009,12 @@ export async function createAetherisEngine(
   const _cutCamB = new THREE.Vector3();
   const _cutLook = new THREE.Vector3();
   const _baseZ = new THREE.Color();
+  const _baseM = new THREE.Color();
   const _baseH = new THREE.Color();
   const _baseS = new THREE.Color();
+  const _baseCL = new THREE.Color();
+  const _baseCS = new THREE.Color();
+  const _baseAS = new THREE.Color();
   const _baseF = new THREE.Color();
   const _baseHS = new THREE.Color();
   const _baseHG = new THREE.Color();
@@ -4709,9 +4667,11 @@ export async function createAetherisEngine(
           vfx.triggerShake(0.22);
           vfx.spawnSlashArc(player.pos, player.yaw, 3.8, 0x38bdf8, 0, 0, 0.26, 1, 1.2);
           vfx.spawnSkillWave(player.pos, player.yaw);
+          combatFX.triggerImpactPulse(0.45, player.pos, 0x38bdf8, true);
         } else if (isCounterSlash) {
           audio.playCounterSlash();
           vfx.triggerShake(0.24);
+          combatFX.triggerCounterFlash(player.pos, player.yaw, player.rig.bodyGroup, true);
           // Twin crossed Golden-Cyan Aether Flash Counter crescent arcs!
           vfx.spawnSlashArc(player.pos, player.yaw, 4.1, 0xfde047, 0.22, 0.32, 0.3, 1, 1.28);
           vfx.spawnSlashArc(player.pos, player.yaw, 3.85, 0x38bdf8, -0.22, -0.32, 0.28, -1, 1.22);
@@ -4770,6 +4730,7 @@ export async function createAetherisEngine(
           if (isCounterSlash) {
             vfx.hitStopTimer = 0.06;
             vfx.triggerShake(0.28);
+            combatFX.triggerImpactPulse(0.9, active.pos, 0xfde047, true);
           }
         } else {
           const samuraiHit = samuraiGroup.tryPlayerMeleeHit(
@@ -4861,6 +4822,7 @@ export async function createAetherisEngine(
         player.dashDir.set(worldDirX, 0, worldDirZ).normalize();
         player.yaw = Math.atan2(player.dashDir.x, player.dashDir.z);
         audio.playDash();
+        combatFX.triggerDash(player.pos, player.yaw, player.dashDir, player.rig.bodyGroup);
         vfx.spawnBurst(
           player.pos,
           isInWaterSanctum(player.pos.x, player.pos.z) ? 0x67e8f9 : 0x7dd3fc,
@@ -5639,8 +5601,12 @@ export async function createAetherisEngine(
     auroraAtmoBlend = lerp(auroraAtmoBlend, targetAurora, Math.min(1, dt * 1.4));
 
     _baseZ.copy(fromAtmo.zenith).lerp(toAtmo.zenith, phaseBlend);
+    _baseM.copy(fromAtmo.midSky).lerp(toAtmo.midSky, phaseBlend);
     _baseH.copy(fromAtmo.horizon).lerp(toAtmo.horizon, phaseBlend);
     _baseS.copy(fromAtmo.sunColor).lerp(toAtmo.sunColor, phaseBlend);
+    _baseCL.copy(fromAtmo.cloudLit).lerp(toAtmo.cloudLit, phaseBlend);
+    _baseCS.copy(fromAtmo.cloudShadow).lerp(toAtmo.cloudShadow, phaseBlend);
+    _baseAS.copy(fromAtmo.antiSolar).lerp(toAtmo.antiSolar, phaseBlend);
     _baseF.copy(fromAtmo.fogColor).lerp(toAtmo.fogColor, phaseBlend);
     _baseHS.copy(fromAtmo.hemiSky).lerp(toAtmo.hemiSky, phaseBlend);
     _baseHG.copy(fromAtmo.hemiGround).lerp(toAtmo.hemiGround, phaseBlend);
@@ -5650,10 +5616,24 @@ export async function createAetherisEngine(
     _baseMF.copy(fromAtmo.mtnFar).lerp(toAtmo.mtnFar, phaseBlend);
     let dirInt = lerp(fromAtmo.dirIntensity, toAtmo.dirIntensity, phaseBlend);
 
+    // Subtle continuous sun arc across full daylight so shadows & Mie glow sweep naturally
+    if (worldTimeOfDay >= 0.08 && worldTimeOfDay < 0.46) {
+      const arc = (worldTimeOfDay - 0.08) / 0.38;
+      _baseSD.set(
+        lerp(0.82, -0.78, arc),
+        0.30 + Math.sin(arc * Math.PI) * 0.56,
+        lerp(0.46, -0.48, arc),
+      ).normalize();
+    }
+
     if (eclipseAtmoBlend > 0.005) {
       _baseZ.lerp(ATMOSPHERE.eclipse.zenith, eclipseAtmoBlend);
+      _baseM.lerp(ATMOSPHERE.eclipse.midSky, eclipseAtmoBlend);
       _baseH.lerp(ATMOSPHERE.eclipse.horizon, eclipseAtmoBlend);
       _baseS.lerp(ATMOSPHERE.eclipse.sunColor, eclipseAtmoBlend);
+      _baseCL.lerp(ATMOSPHERE.eclipse.cloudLit, eclipseAtmoBlend);
+      _baseCS.lerp(ATMOSPHERE.eclipse.cloudShadow, eclipseAtmoBlend);
+      _baseAS.lerp(ATMOSPHERE.eclipse.antiSolar, eclipseAtmoBlend);
       _baseF.lerp(ATMOSPHERE.eclipse.fogColor, eclipseAtmoBlend);
       _baseHS.lerp(ATMOSPHERE.eclipse.hemiSky, eclipseAtmoBlend);
       _baseHG.lerp(ATMOSPHERE.eclipse.hemiGround, eclipseAtmoBlend);
@@ -5664,8 +5644,12 @@ export async function createAetherisEngine(
     }
     if (auroraAtmoBlend > 0.005) {
       _baseZ.lerp(ATMOSPHERE.aurora.zenith, auroraAtmoBlend);
+      _baseM.lerp(ATMOSPHERE.aurora.midSky, auroraAtmoBlend);
       _baseH.lerp(ATMOSPHERE.aurora.horizon, auroraAtmoBlend);
       _baseS.lerp(ATMOSPHERE.aurora.sunColor, auroraAtmoBlend);
+      _baseCL.lerp(ATMOSPHERE.aurora.cloudLit, auroraAtmoBlend);
+      _baseCS.lerp(ATMOSPHERE.aurora.cloudShadow, auroraAtmoBlend);
+      _baseAS.lerp(ATMOSPHERE.aurora.antiSolar, auroraAtmoBlend);
       _baseF.lerp(ATMOSPHERE.aurora.fogColor, auroraAtmoBlend);
       _baseHS.lerp(ATMOSPHERE.aurora.hemiSky, auroraAtmoBlend);
       _baseHG.lerp(ATMOSPHERE.aurora.hemiGround, auroraAtmoBlend);
@@ -5679,16 +5663,39 @@ export async function createAetherisEngine(
     // Naturally reveal golden fireflies during dusk & starlit night (and during aurora restoration)
     world.goldenFireflies.visible = nightFactor > 0.25 || auroraAtmoBlend > 0.2;
 
-    skyMat.uniforms.uZenith.value.copy(_baseZ);
-    skyMat.uniforms.uHorizon.value.copy(_baseH);
-    skyMat.uniforms.uSunColor.value.copy(_baseS);
-    skyMat.uniforms.uSunDir.value.copy(_baseSD).normalize();
-    skyMat.uniforms.uNightFactor.value = clamp(
+    const effectiveNight = clamp(
       Math.max(nightFactor, eclipseAtmoBlend * 0.45) * (1 - auroraAtmoBlend),
       0,
       1,
     );
+    _baseSD.normalize();
+    // Peak twilight scattering during low-sun sunrise and sunset angles
+    const sunElev = _baseSD.y;
+    const twilightFactor = clamp((1 - smoothStep01((sunElev - 0.16) / 0.34)) * (1 - effectiveNight * 0.85), 0, 1);
+
+    // Keep the sky dome centered on the camera so it feels truly infinite
+    skySystem.mesh.position.copy(camera.position);
+    skyMat.uniforms.uZenith.value.copy(_baseZ);
+    skyMat.uniforms.uMidSky.value.copy(_baseM);
+    skyMat.uniforms.uHorizon.value.copy(_baseH);
+    skyMat.uniforms.uSunColor.value.copy(_baseS);
+    skyMat.uniforms.uSunDir.value.copy(_baseSD);
+    skyMat.uniforms.uCloudLit.value.copy(_baseCL);
+    skyMat.uniforms.uCloudShadow.value.copy(_baseCS);
+    skyMat.uniforms.uAntiSolarColor.value.copy(_baseAS);
+    skyMat.uniforms.uTwilightFactor.value = twilightFactor;
+    skyMat.uniforms.uNightFactor.value = effectiveNight;
+    skyMat.uniforms.uEclipseFactor.value = eclipseAtmoBlend;
+    skyMat.uniforms.uAuroraFactor.value = auroraAtmoBlend;
     skyMat.uniforms.uTime.value = elapsed;
+
+    // Tint the 3D floating valley cloud puffs so they match sunrise, sunset, night & eclipse skies
+    world.cloudMat.color.copy(_baseCL);
+    world.cloudMat.opacity = lerp(lerp(0.46, 0.34, twilightFactor), 0.18, effectiveNight);
+
+    // Gently lift exposure during golden hour & starlit night for rich Genshin-style vibrance
+    renderer.toneMappingExposure = lerp(lerp(1.06, 1.15, twilightFactor), 1.10, effectiveNight);
+
     (scene.fog as THREE.FogExp2).color.copy(_baseF);
     hemiLight.color.copy(_baseHS);
     hemiLight.groundColor.copy(_baseHG);
@@ -6156,11 +6163,14 @@ export async function createAetherisEngine(
       // Boss & projectiles slow to 0.24x while Kael remains nimble at 0.78x for crisp counter-play
       combatWorldDt = rawDt * lerp(1.0, 0.24, slowBlend);
       combatPlayerDt = rawDt * lerp(1.0, 0.78, slowBlend);
+      audio.setSlowMoFilter(slowBlend);
       if (player.perfectDodgeSlowMo <= 0) {
         perfectDodgeVignetteEl?.classList.remove('active');
+        audio.setSlowMoFilter(0);
       }
     } else if (player.perfectDodgeSlowMo > 0) {
       player.perfectDodgeSlowMo = 0;
+      audio.setSlowMoFilter(0);
       perfectDodgeVignetteEl?.classList.remove('active');
     }
 
@@ -6304,7 +6314,22 @@ export async function createAetherisEngine(
     updateVaelorShieldHud();
     updateQuestNavigation(elapsed);
     updateAtmosphereAndWorld(worldStepDt, elapsed);
-    renderer.render(scene, camera);
+    const activeSlowMo =
+      player.perfectDodgeSlowMo > 0
+        ? player.perfectDodgeSlowMo
+        : inSamuraiUlt && samuraiUltSnap.counterWindowOpen
+          ? 0.65
+          : 0;
+    combatFX.update(
+      rawDt,
+      player.pos,
+      player.yaw,
+      player.dashTimer,
+      CONFIG.DASH_DURATION,
+      activeSlowMo,
+      player.rig.bodyGroup,
+    );
+    combatFX.render(renderer, scene, camera, player.pos);
     scheduleNext();
   }
 
@@ -6778,6 +6803,8 @@ export async function createAetherisEngine(
     player.iFrameTimer = 1.25;
     perfectDodgeVignetteEl?.classList.remove('active');
     perfectDodgeFlashEl?.classList.remove('visible');
+    audio.setSlowMoFilter(0);
+    combatFX.reset();
     samuraiGroup.abortUlt();
     document.body.classList.remove('samurai-ult-active');
     samuraiUltPromptEl?.classList.remove('visible', 'surge');
@@ -6837,6 +6864,7 @@ export async function createAetherisEngine(
     if (victoryBannerTimeout !== null) window.clearTimeout(victoryBannerTimeout);
     cleanups.forEach((fn) => fn());
     audio.dispose();
+    combatFX.dispose();
     vfx.dispose();
     questBeaconGroup.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -6848,6 +6876,7 @@ export async function createAetherisEngine(
     });
     scene.remove(questBeaconGroup);
     disposeLightPool();
+    skySystem.dispose();
     toonGradientMap.dispose();
     renderer.dispose();
   };

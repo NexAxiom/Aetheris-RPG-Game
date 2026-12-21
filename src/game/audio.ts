@@ -4,6 +4,7 @@ export class AudioEngine {
   ctx: AudioContext | null = null;
   masterGain: GainNode | null = null;
   musicBusGain: GainNode | null = null;
+  musicSlowMoFilter: BiquadFilterNode | null = null;
   exploreGain: GainNode | null = null;
   exploreBgmGain: GainNode | null = null;
   samuraiBgmGain: GainNode | null = null;
@@ -97,9 +98,15 @@ export class AudioEngine {
     this.masterGain.gain.value = 0.82;
     this.masterGain.connect(this.ctx.destination);
 
+    this.musicSlowMoFilter = this.ctx.createBiquadFilter();
+    this.musicSlowMoFilter.type = 'lowpass';
+    this.musicSlowMoFilter.frequency.value = 20000;
+    this.musicSlowMoFilter.Q.value = 0.7;
+    this.musicSlowMoFilter.connect(this.masterGain);
+
     this.musicBusGain = this.ctx.createGain();
     this.musicBusGain.gain.value = this.enabled ? 1.0 : 0.0;
-    this.musicBusGain.connect(this.masterGain);
+    this.musicBusGain.connect(this.musicSlowMoFilter);
 
     this.exploreGain = this.ctx.createGain();
     this.exploreGain.gain.value = 0.0001;
@@ -135,7 +142,7 @@ export class AudioEngine {
 
     this.nightAmbienceGain = this.ctx.createGain();
     this.nightAmbienceGain.gain.value = 0.0001;
-    this.nightAmbienceGain.connect(this.masterGain);
+    this.nightAmbienceGain.connect(this.musicSlowMoFilter);
 
     this.sfxGain = this.ctx.createGain();
     this.sfxGain.gain.value = 0.68;
@@ -1905,6 +1912,16 @@ export class AudioEngine {
     subG.connect(this.sfxGain);
     sub.start(now);
     sub.stop(now + 0.42);
+  }
+
+  /** Smoothly muffles BGM & night ambience during Perfect Dodge slow-mo while keeping SFX crisp. */
+  setSlowMoFilter(strength: number) {
+    if (!this.ctx || !this.musicSlowMoFilter) return;
+    const clamped = Math.max(0, Math.min(1, strength));
+    // Exponential perceptual curve: 20kHz (open) -> ~950Hz (deep cinema bullet-time muffle)
+    const targetHz = 20000 * Math.pow(950 / 20000, clamped);
+    const now = this.ctx.currentTime;
+    this.musicSlowMoFilter.frequency.setTargetAtTime(targetHz, now, clamped > 0.05 ? 0.045 : 0.14);
   }
 
   playCounterSlash() {
